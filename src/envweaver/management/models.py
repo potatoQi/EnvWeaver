@@ -151,6 +151,7 @@ class Relation(BaseModel):
 class AssetDetail(Asset):
     """完整资产、关联关系和所属 Pool 的标签定义。"""
 
+    trajectory_stats: dict[str, int | None] | None = None
     relations: list[Relation]
     tag_definitions: list["TagCount"]
 

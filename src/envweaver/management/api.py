@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.gzip import GZipMiddleware
 
 from ..errors import RuntimeError as RuntimeFailure
+from ._pool_files import ROLLOUT_AUDIT_ENTRIES
 from .deletion import Deletion
 from .jobs import Jobs
 from .models import (
@@ -37,6 +38,7 @@ from .models import (
     Tags,
 )
 from .pools import Pools
+from .preview import preview_file
 from .runtimes import Runtimes
 from .store import Conflict, Missing, Store
 from .tasks import Tasks
@@ -54,7 +56,7 @@ class ApiCompression:
         path = scope.get("path", "")
         handler = (
             self.compressed
-            if scope["type"] == "http" and path.startswith("/api/") and not path.endswith("/file")
+            if scope["type"] == "http" and path.startswith("/api/") and not path.endswith(("/file", "/preview"))
             else self.app
         )
         await handler(scope, receive, send)
@@ -128,7 +130,7 @@ def create_app(*, environment_files=None) -> FastAPI:
             and not (
                 request.method == "GET"
                 and request.url.path.startswith(("/api/tasks/", "/api/trajectories/"))
-                and request.url.path.endswith(("/file", "/files"))
+                and request.url.path.endswith(("/file", "/files", "/preview"))
             )
             and request.url.path.startswith("/api/")
             and not request.url.path.startswith(("/api/jobs", "/api/pools"))
@@ -232,10 +234,22 @@ def create_app(*, environment_files=None) -> FastAPI:
         service = tasks if kind == "task" else runtimes
         return service.copy(asset_id, value, actor)
 
-    @app.get("/api/trajectories/{asset_id}/files", response_model=list[Material], name="trajectory_files")
+    @app.get("/api/trajectories/{asset_id}/files", response_model=list[Material], summary="列出轨迹文件；deliverables_only=true 时仅列出交付文件")
+    def trajectory_files(asset_id: str, deliverables_only: bool = False):
+        return tasks.files(asset_id, deliverables_only=deliverables_only)
+
     @app.get("/api/tasks/{asset_id}/files", response_model=list[Material], summary="列出任务材料")
     def files(asset_id: str):
         return tasks.files(asset_id)
+
+    @app.get("/api/trajectories/{asset_id}/preview", summary="预览轨迹交付文件")
+    def preview(asset_id: str, path: str):
+        parts = Path(path).parts
+        if not parts or parts[0] in ROLLOUT_AUDIT_ENTRIES:
+            raise ValueError("请选择交付文件")
+        if store.get(asset_id)["kind"] != "trajectory":
+            raise ValueError("请选择轨迹记录")
+        return preview_file(path, lambda: tasks.read_file(asset_id, path))
 
     @app.get("/api/trajectories/{asset_id}/file", name="trajectory_file")
     @app.get("/api/tasks/{asset_id}/file", summary="下载任务材料；path 相对于任务目录")

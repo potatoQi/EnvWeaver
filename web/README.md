@@ -33,6 +33,12 @@ pool = TaskPool(root="/data/tasks", runtime=runtime)
 # 页面选择 /data/tasks 后，照常调用 pool.save(...) 即可自动显示。
 ```
 
+## 轨迹预览
+
+打开 Traj Pool 中的一条记录，在左栏选择交付文件，右栏查看预览或下载原件。ATIF 标题右侧的箭头可跳到首条和末条消息。PDF、Markdown、静态 HTML、文本和常见图片可直接查看。预览 Word、PowerPoint、Excel 或 OpenDocument 时，Linux 管理服务器需要安装 LibreOffice 和 bubblewrap。
+
+`GET /api/trajectories/{asset_id}/files` 返回全部文件的相对路径和字节数。加上 `?deliverables_only=true` 可只列出交付文件，跳过根目录的 `agent/` 和 `result.json`。
+
 ## 标签
 
 Task 标签保存在 `task.json` 的 `metadata.tags` 中，例如 `{"tags": ["Terminal-Bench 2.1", "已适配"]}`。SDK 保存时传入，页面自动读取；页面打标签、移除、重命名和删除标签直接修改该字段。标签名称去除首尾空白并去重，每项为 1–100 个字符。

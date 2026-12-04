@@ -14,6 +14,8 @@ if __package__:
     from .._io.files import unpack
     from ..trajectory.usage import trajectory_stats
 
+ROLLOUT_AUDIT_ENTRIES = {"agent", "result.json"}
+
 
 def stamp(directory):
     entries = []
@@ -190,18 +192,23 @@ def pool_operation(payload):
     if destination.is_symlink():
         raise ValueError("Pool directory cannot be a symlink")
     if action == "files":
+        paths = []
+        for folder, dirs, names in os.walk(destination):
+            parent = Path(folder)
+            if parent == destination and payload.get("deliverables_only"):
+                dirs[:] = [d for d in dirs if d not in ROLLOUT_AUDIT_ENTRIES]
+                names = [n for n in names if n not in ROLLOUT_AUDIT_ENTRIES]
+            paths.extend(parent / name for name in names)
         return [
             {"path": str(p.relative_to(destination)), "size": p.stat().st_size}
-            for p in sorted(destination.rglob("*"))
+            for p in sorted(paths)
             if p.is_file()
         ]
-    if action in {"resolve", "read"}:
+    if action == "read":
         path = checked_path(destination, payload["relative"])
         if not path.is_file():
             raise FileNotFoundError(payload["relative"])
-        if action == "read":
-            return base64.b64encode(path.read_bytes()).decode()
-        return payload["relative"]
+        return path.read_bytes()
     base.mkdir(parents=True, exist_ok=True)
     lock = base / f".{name}.lock"
     fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

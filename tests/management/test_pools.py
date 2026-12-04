@@ -257,7 +257,7 @@ def test_publish_recovery_and_symlink_guards(tmp_path):
             {
                 "root": str(root),
                 "kind": "task",
-                "action": "resolve",
+                "action": "read",
                 "directory": "sample",
                 "relative": "escape/pool/sample/task.json",
             }

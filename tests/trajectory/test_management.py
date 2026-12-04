@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 import zipfile
 from pathlib import Path
@@ -114,11 +115,14 @@ def listing(client, pool, **filters):
     return response.json()
 
 
-def test_listing_tags_filters_details_export_and_delete(tmp_path):
+def test_listing_tags_filters_details_export_and_delete(tmp_path, monkeypatch):
     pool = TrajPool(tmp_path / "pool", completed_only=False)
     for number, score in enumerate([0, 1, None]):
         source = tmp_path / f"source-{number}"
         rollout(source, score=score, reason="error" if score is None else "completed")
+        submission = source / "submission" / "agent"
+        submission.mkdir(parents=True)
+        (submission / "result.json").write_bytes(b"{}")
         pool.save(output_dir=source)
         shutil.rmtree(source)
     with TestClient(create_app()) as client:
@@ -164,6 +168,17 @@ def test_listing_tags_filters_details_export_and_delete(tmp_path):
         )
         files = client.get(f"/api/trajectories/{asset_id}/files").json()
         assert any(f["path"] == "agent/trajectory.child.json" for f in files)
+        scan = os.scandir
+
+        def scan_deliverables(path):
+            assert Path(path) != ref.parent / "agent"
+            return scan(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "scandir", scan_deliverables)
+            assert client.get(
+                f"/api/trajectories/{asset_id}/files", params={"deliverables_only": True}
+            ).json() == [{"path": "submission/agent/result.json", "size": 2}]
         response = client.post(
             "/api/trajectories/export",
             json={"kind": "trajectory", "pool_id": pool_id, "ids": [asset_id]},

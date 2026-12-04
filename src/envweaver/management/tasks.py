@@ -152,13 +152,15 @@ class Tasks:
                     self.store.remember_source(new_id, value.name, stamp)
                     return self.store.record(new_id)
 
-    def files(self, asset_id):
+    def files(self, asset_id, *, deliverables_only=False):
         row = self.store.get(asset_id)
         if row["kind"] not in {"task", "trajectory"}:
             raise ValueError("环境记录没有产物文件")
+        if deliverables_only and row["kind"] != "trajectory":
+            raise ValueError("请选择轨迹记录")
         with self.store.read():
             files, source = self.store.source(asset_id)
-        return files.call("files", directory=source["directory"])
+        return files.call("files", directory=source["directory"], deliverables_only=deliverables_only)
 
     def write_file(self, asset_id, relative, value, actor, *, delete=False):
         if relative == "task.json":
@@ -185,8 +187,4 @@ class Tasks:
             raise Conflict("不是 Task 或轨迹")
         with self.store.read():
             files, source = self.store.source(asset_id)
-        if isinstance(files.root, Path):
-            path = files.call("resolve", directory=source["directory"], relative=relative)
-            return (files.root / source["directory"] / path).read_bytes()
-        body = files.call("read", directory=source["directory"], relative=relative)
-        return base64.b64decode(body, validate=True)
+        return files.call("read", directory=source["directory"], relative=relative)

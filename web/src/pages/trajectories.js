@@ -1,7 +1,6 @@
 import { api } from "../api/client.js";
-import { esc, date, formatDuration, download, showModal, toast } from "../components/ui.js";
+import { esc, date, formatDuration, showModal, toast } from "../components/ui.js";
 import { renderTrajectory } from "../components/trajectory-view.js";
-import { showImage } from "../components/image-viewer.js";
 
 export function trajectorySummary(row) {
   const result = row.spec;
@@ -14,11 +13,20 @@ export function trajectorySummary(row) {
   const taskLink = task
     ? `<button class="task-reference" data-related="${esc(task.id)}" title="${esc(result.task_ref || "")}" ${task.deleted ? "disabled" : ""}>${esc(taskName)} ↗</button>`
     : `<span title="${esc(result.task_ref || "")}">${esc(taskName || "—")}</span>`;
-  return `<dl class="facts trajectory-facts"><dt>关联 Task</dt><dd>${taskLink}</dd><dt>Agent</dt><dd>${esc(agent)}</dd><dt>模型</dt><dd>${esc(model)}</dd><dt>得分</dt><dd>${esc(result.score_valid ? result.verification_result?.score : "—")}</dd><dt>退出原因</dt><dd>${esc(result.agent_stop_reason || "—")}</dd><dt>开始时间</dt><dd>${date(result.started_at)}</dd><dt>结束时间</dt><dd>${result.ended_at ? date(result.ended_at) : "—"}</dd><dt>耗时</dt><dd>${formatDuration(result.duration_seconds)}</dd><dt>轨迹统计</dt><dd id="trajectory-metrics" class="trajectory-metrics">加载中…</dd></dl><section><h3>ATIF 轨迹</h3><div id="trajectory-content">加载中…</div></section>`;
+  const stats = row.trajectory_stats || {};
+  return `<dl class="facts trajectory-facts"><dt>关联 Task</dt><dd>${taskLink}</dd><dt>Agent</dt><dd>${esc(agent)}</dd><dt>模型</dt><dd>${esc(model)}</dd><dt>得分</dt><dd>${esc(result.score_valid ? result.verification_result?.score : "—")}</dd><dt>退出原因</dt><dd>${esc(result.agent_stop_reason || "—")}</dd><dt>开始时间</dt><dd>${date(result.started_at)}</dd><dt>结束时间</dt><dd>${result.ended_at ? date(result.ended_at) : "—"}</dd><dt>耗时</dt><dd>${formatDuration(result.duration_seconds)}</dd><dt>轨迹长度</dt><dd>${stats.trajectory_length == null ? "—" : stats.trajectory_length.toLocaleString() + " tokens"}</dd><dt>步数</dt><dd>${stats.step_count ?? "—"}</dd><dt>轨迹统计</dt><dd id="trajectory-metrics" class="trajectory-metrics">加载中…</dd></dl>`;
 }
 
-function fileBlob(row, path, signal) {
-  return api(`/trajectories/${row.id}/file?path=${encodeURIComponent(path)}&pool_id=${encodeURIComponent(row.pool_id)}`, {raw: true, signal});
+const jump = (id, label, d) => `<button class="quiet" data-jump="${id}" aria-label="${label}" title="${label}" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg></button>`;
+
+export const trajectoryTimeline = `<section class="trajectory-timeline"><header><h3>ATIF 轨迹</h3>${jump("first", "跳到第一条消息", "M5 4h14M12 20V8m-5 5 5-5 5 5")}${jump("last", "跳到最后一条消息", "M5 20h14M12 4v12m-5-5 5 5 5-5")}</header><div id="trajectory-content">加载中…</div></section>`;
+
+function filePath(row, path) {
+  return `/trajectories/${row.id}/file?path=${encodeURIComponent(path)}&pool_id=${encodeURIComponent(row.pool_id)}`;
+}
+
+function readTrajectory(row, path, signal) {
+  return api(filePath(row, path), {signal});
 }
 
 function render(row, target, value, signal, metricsTarget = null, path = null) {
@@ -26,15 +34,16 @@ function render(row, target, value, signal, metricsTarget = null, path = null) {
   target.classList.add("trajectory-reader");
   const visited = new Set(path ? [fileKey(path)] : []);
   const options = {
-    openEmbedded: (child, title) => trajectoryDialog(row, title, async () => child),
-    openFile: (file, trajectory) => openTrajectoryFile(row, file, {trajectory, signal}),
+    openEmbedded: (child, title) => trajectoryDialog(row, title, () => child),
+    openTrajectory: path => trajectoryDialog(row, path, signal => readTrajectory(row, path, signal), path),
     openContent: (title, text) => {
       const modal = showModal(title, '<div class="trajectory-text"></div>', {wide: true});
       modal.querySelector(".trajectory-text").textContent = text;
     },
-    mediaURL: file => `/api/trajectories/${row.id}/file?path=${encodeURIComponent(file)}&pool_id=${encodeURIComponent(row.pool_id)}`,
+    mediaURL: file => "/api" + filePath(row, file),
     onError: error => { if (!signal.aborted) toast(error.message, true); },
   };
+  let loadNext;
   function append(trajectory, continuation = false, startIndex = 0) {
     const segment = document.createElement("div");
     target.append(segment);
@@ -50,30 +59,56 @@ function render(row, target, value, signal, metricsTarget = null, path = null) {
     target.append(pending);
     if (visited.has(fileKey(file))) { pending.textContent = "续接轨迹存在循环引用"; return; }
     pending.textContent = "加载后续步骤…";
-    async function load() {
+    let loading;
+    function load() {
+      cleanup();
+      return loading ??= fetchNext().finally(() => { loading = null; });
+    }
+    async function fetchNext() {
       pending.textContent = "加载后续步骤…";
       try {
-        const blob = await fileBlob(row, file, signal);
-        const document = JSON.parse(await blob.text());
+        const document = await readTrajectory(row, file, signal);
         if (signal.aborted) return;
         visited.add(fileKey(file));
+        loadNext = null;
         try { append(document, true, nextIndex); }
         catch (error) { visited.delete(fileKey(file)); throw error; }
         pending.remove();
+        return true;
       } catch (error) {
         if (signal.aborted) return;
+        loadNext = load;
         pending.innerHTML = `<span role="alert">${esc(error.message)}</span> <button class="text-button">重试</button>`;
         pending.querySelector("button").onclick = load;
       }
     }
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) { cleanup(); load(); }
+      if (entries.some(entry => entry.isIntersecting)) load();
     }, {root: target, rootMargin: "200px"});
     function cleanup() { observer.disconnect(); signal.removeEventListener("abort", cleanup); }
     signal.addEventListener("abort", cleanup, {once: true});
+    loadNext = load;
     observer.observe(pending);
   }
   append(value);
+  for (const button of target.parentElement.querySelectorAll("[data-jump]")) {
+    button.disabled = !target.querySelector(".trace-card") && !loadNext;
+    button.onclick = async () => {
+      const last = button.dataset.jump === "last";
+      if (last) {
+        button.disabled = true;
+        while (!signal.aborted && loadNext && await loadNext()) { /* follow the main session */ }
+        button.disabled = false;
+      }
+      if (signal.aborted) return;
+      const cards = target.querySelectorAll(".trace-card");
+      const card = last ? cards[cards.length - 1] : cards[0];
+      if (card) {
+        target.scrollTop += card.getBoundingClientRect().top - target.getBoundingClientRect().top;
+        card.scrollIntoView({block: "nearest"});
+      }
+    };
+  }
 }
 
 function fileKey(path) {
@@ -114,47 +149,9 @@ export async function loadTrajectory(row, dialog, signal) {
   const path = row.spec.agent_result?.artifacts?.trajectory;
   if (!path) { target.textContent = "没有已保存的轨迹"; metrics.textContent = "—"; return; }
   try {
-    const blob = await fileBlob(row, "agent/" + path, signal);
-    const value = JSON.parse(await blob.text());
+    const value = await readTrajectory(row, "agent/" + path, signal);
     if (!signal.aborted) render(row, target, value, signal, metrics, "agent/" + path);
   } catch (error) {
     if (!signal.aborted) {metrics.textContent = "加载失败"; target.textContent = "轨迹加载失败"; toast(error.message, true);}
   }
-}
-
-export async function openTrajectoryFile(row, path, {trajectory = false, signal} = {}) {
-  if (trajectory) {
-    trajectoryDialog(row, path, async childSignal => {
-      const blob = await fileBlob(row, path, childSignal);
-      return JSON.parse(await blob.text());
-    }, path);
-    return;
-  }
-  const blob = await fileBlob(row, path, signal);
-  if (signal?.aborted) return;
-  if (/\.(png|jpe?g|webp|gif)$/i.test(path)) {
-    const img = new Image();
-    const url = URL.createObjectURL(blob);
-    img.src = url;
-    img.alt = path;
-    try {
-      await img.decode();
-      if (signal?.aborted) { URL.revokeObjectURL(url); return; }
-      const dialog = showImage(img);
-      dialog.addEventListener("close", () => URL.revokeObjectURL(url), {once: true});
-    } catch (error) {
-      URL.revokeObjectURL(url);
-      throw error;
-    }
-    return;
-  }
-  if (blob.size < 2 * 1024 * 1024 && /\.(json|jsonl|txt|log|md)$/i.test(path)) {
-    const text = await blob.text();
-    if (!signal?.aborted) {
-      const dialog = showModal(path, "<pre><code></code></pre>", {wide: true});
-      dialog.querySelector("pre code").textContent = text;
-    }
-    return;
-  }
-  download(blob, path.split("/").pop());
 }

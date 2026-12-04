@@ -3,6 +3,7 @@ import os
 import socket
 import threading
 import time
+import wave
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -25,6 +26,9 @@ def nested_trajectories(source):
     path = source / "agent/trajectory.json"
     root = json.loads(path.read_text())
     metadata = {"agent": "worker", "model": "test-model"}
+    with wave.open(str(source / "agent/clip.wav"), "wb") as audio:
+        audio.setparams((1, 1, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes([128]))
     child = document(metadata, "embedded-a")
     child["session_id"] = "shared-session"
     add_step(
@@ -34,6 +38,7 @@ def nested_trajectories(source):
             {"type": "text", "text": "before image"},
             root["steps"][0]["message"][1],
             {"type": "text", "text": "after image"},
+            {"type": "audio", "source": {"media_type": "audio/wav", "path": "clip.wav"}},
         ],
     )
     add_step(
@@ -106,6 +111,8 @@ def test_trajectory_browser(tmp_path):
             (source / "agent/trajectory.json").write_text(json.dumps(value))
         if score == 1:
             nested_trajectories(source)
+            (source / "report.md").write_text("# 成果摘要\n\n正文")
+            (source / "notes.txt").write_text("第二份交付物")
         pool.save(output_dir=source)
     app = create_app()
     app.state.pools.add(PoolInput(kind="trajectory", address=str(pool.root)))
@@ -205,11 +212,13 @@ def test_trajectory_browser(tmp_path):
             expect(page.locator("#trajectory-metrics")).to_contain_text('"total_cost_usd": 0')
             expect(page.locator("#trajectory-content summary").filter(has_text="轨迹统计")).to_have_count(0)
             expect(page.locator("#trajectory-content").get_by_text("补充字段", exact=True)).to_have_count(0)
-            expect(page.locator("#files")).to_contain_text("trajectory.child.json")
-            page.locator('#files [data-file="result.json"]').click()
-            expect(page.locator("#modal pre code")).to_contain_text('"verification_result"')
-            expect(page.locator("#modal pre code")).to_contain_text('"errors"')
-            page.keyboard.press("Escape")
+            expect(page.locator("#files [data-file]")).to_have_count(2)
+            expect(page.locator(".preview-canvas pre")).to_have_text("第二份交付物")
+            page.locator('#files [data-file="report.md"]').click()
+            expect(page.frame_locator(".preview-canvas iframe").locator("h1")).to_have_text("成果摘要")
+            expect(page.locator(".trajectory-facts").last).to_contain_text("1,234 tokens")
+            page.get_by_role("button", name="跳到最后一条消息").click()
+            page.get_by_role("button", name="跳到第一条消息").click()
             expect(page.locator("#trajectory-content")).to_contain_text("done")
             assert page.locator("#trajectory-content .trajectory-step").nth(1).locator(".trajectory-text").first.text_content() == "done"
             page.screenshot(path="/tmp/envweaver-traj-detail.png", full_page=True)
@@ -230,6 +239,10 @@ def test_trajectory_browser(tmp_path):
             assert (
                 child.locator(".trajectory-image img").evaluate("image => image.naturalWidth") == 1
             )
+            with page.expect_download() as audio:
+                child.get_by_role("link", name="audio · clip.wav").click()
+            assert audio.value.suggested_filename == "clip.wav"
+            assert audio.value.path().read_bytes() == (tmp_path / "source-1/agent/clip.wav").read_bytes()
             child.locator(".trajectory-image").click()
             expect(page.locator(".image-viewer")).to_be_visible()
             page.keyboard.press("Escape")
@@ -266,12 +279,6 @@ def test_trajectory_browser(tmp_path):
             page.keyboard.press("Escape")
             expect(page.locator("#trajectory-content .trajectory-step").last).to_contain_text("child")
             expect(page.locator('#trajectory-content [data-traj-file="agent/trajectory.child.json"]')).to_have_count(0)
-            # Artifact files display the original text; trajectory references still render ATIF.
-            page.locator('#files [data-file="agent/trajectory.external.json"]').click()
-            expect(page.locator("#modal pre code")).to_be_visible()
-            assert page.locator("#modal pre code").text_content() == (tmp_path / "source-1/agent/trajectory.external.json").read_text()
-            expect(page.locator(".trajectory-viewer")).to_have_count(0)
-            page.keyboard.press("Escape")
             # Failed reference requests are retryable within the same window.
             pattern = "**/api/trajectories/*/file?path=agent%2Ftrajectory.external.json*"
             page.route(

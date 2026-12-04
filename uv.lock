@@ -275,7 +275,7 @@ wheels = [
 
 [[package]]
 name = "envweaver"
-version = "0.0.4"
+version = "0.0.5"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
@@ -290,6 +290,7 @@ desktop = [
 ]
 management = [
     { name = "fastapi" },
+    { name = "markdown" },
     { name = "uvicorn" },
 ]
 
@@ -314,6 +315,7 @@ management-test = [
 requires-dist = [
     { name = "fastapi", marker = "extra == 'management'", specifier = ">=0.115,<1" },
     { name = "jsonschema", specifier = ">=4,<5" },
+    { name = "markdown", marker = "extra == 'management'", specifier = ">=3.5,<4" },
     { name = "pillow", specifier = ">=10" },
     { name = "rich", specifier = ">=13,<15" },
     { name = "uvicorn", marker = "extra == 'management'", specifier = ">=0.30,<1" },

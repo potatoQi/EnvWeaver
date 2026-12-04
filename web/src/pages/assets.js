@@ -1,4 +1,5 @@
-import { trajectorySummary, loadTrajectory, openTrajectoryFile } from "./trajectories.js";
+import { trajectorySummary, trajectoryTimeline, loadTrajectory } from "./trajectories.js";
+import { bindArtifactPreview, previewPane } from "../components/artifact-preview.js";
 import { readSession, writeSession } from "../components/session.js";
 import { renderJson } from "../components/json.js";
 import { setupDetailPanel } from "../components/detail-panel.js";
@@ -22,11 +23,16 @@ let blobUrls = [];
 let detailHistory = [];
 let currentAsset = null;
 let detailController;
+function detailScroller(dialog) {
+  const content = dialog.querySelector(".trajectory-layout > .detail-content");
+  if (!content) return dialog;
+  return getComputedStyle(content).display === "contents" ? content.parentElement : content;
+}
 function detailView() {
   const dialog = $("#detail");
   return {
     id: currentAsset,
-    scrollTop: dialog.scrollTop,
+    scrollTop: detailScroller(dialog).scrollTop,
     jsonOpen: !!dialog.querySelector("#asset-json[open]"),
   };
 }
@@ -84,16 +90,15 @@ async function showAsset(id, history, view) {
   detailController?.abort();
   const controller = new AbortController();
   detailController = controller;
-  const active = () => !controller.signal.aborted;
   const scrollTop = view.scrollTop || 0;
   let row;
   try {
     row = await api(`/assets/${id}`, { signal: controller.signal });
   } catch (error) {
-    if (!active()) return;
+    if (controller.signal.aborted) return;
     throw error;
   }
-  if (!active()) return;
+  if (controller.signal.aborted) return;
   const tags = row.tag_definitions;
   detailHistory = history;
   currentAsset = id;
@@ -109,12 +114,14 @@ async function showAsset(id, history, view) {
   blobUrls = [];
   const task = row.kind === "task";
   const trajectory = row.kind === "trajectory";
-  const visibleRelations = trajectory ? [] : row.relations.filter(link => link.role !== "trajectory");
+  dialog.classList.toggle("trajectory-detail", trajectory);
   const closeButton =
     '<button class="quiet" id="detail-close" aria-label="关闭详情"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>';
-  const relations = trajectory ? "" : `<section class="asset-relations"><h3>${task ? "关联资产" : "引用该环境的 Task"}</h3><div class="relations">${visibleRelations.map((link) => `<button data-related="${esc(link.asset.id)}" ${link.asset.deleted ? "disabled" : ""}><span>${esc(link.asset.name)}${link.asset.deleted ? " · 记录已删除" : link.asset.state === "missing" ? " · 实体缺失" : ""}</span><small>${esc(({task_runtime_ref: "做题环境", verifier_runtime_ref: "验证环境"})[link.role])} ↗</small></button>`).join("") || '<p class="muted">暂无关联</p>'}</div></section>`;
+  const relations = trajectory ? "" : `<section class="asset-relations"><h3>${task ? "关联资产" : "引用该环境的 Task"}</h3><div class="relations">${row.relations.filter(link => link.role !== "trajectory").map((link) => `<button data-related="${esc(link.asset.id)}" ${link.asset.deleted ? "disabled" : ""}><span>${esc(link.asset.name)}${link.asset.deleted ? " · 记录已删除" : link.asset.state === "missing" ? " · 实体缺失" : ""}</span><small>${esc(({task_runtime_ref: "做题环境", verifier_runtime_ref: "验证环境"})[link.role])} ↗</small></button>`).join("") || '<p class="muted">暂无关联</p>'}</div></section>`;
   const overview = trajectory ? "" : `<section><h3>${task ? "任务说明" : "环境配置"}</h3><div id="goal">${task ? row.spec.goal.map((p) => (p.type === "text" ? `<p class="goal-text">${esc(p.text)}</p>` : `<img class="goal-image" data-path="${esc(p.path)}" alt="任务图片">`)).join("") : renderJson(row.spec)}</div></section>`;
-  dialog.innerHTML = `<button class="detail-resize-handle" aria-label="调整详情面板宽度" title="拖动调整宽度"></button>${history.length ? `<div class="detail-nav"><button id="detail-back" class="quiet" aria-label="返回上一条详情"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14"/></svg><span>返回</span></button>${closeButton}</div>` : ""}<div class="dialog-heading"><div class="detail-title"><h2>${esc(trajectory ? row.spec.name : row.name)}</h2>${!trajectory && row.pool_id ? '<button id="edit-asset" class="primary">编辑</button>' : ""}</div>${history.length ? "" : closeButton}</div><div class="detail-content"><div class="chips">${row.tags.map((t) => tagChip(t, tags)).join("") || '<span class="muted">暂无标签</span>'}</div><dl class="facts${trajectory ? " trajectory-facts" : ""}"><dt>记录 ID</dt><dd>${esc(row.id)}</dd><dt>创建者</dt><dd>${esc(row.created_by)}</dd><dt>创建时间</dt><dd>${date(row.created_at)}</dd><dt>最后修改者</dt><dd>${esc(row.updated_by)}</dd><dt>最后修改时间</dt><dd>${date(row.updated_at)}</dd></dl>${row.last_error ? `<p class="error">${esc(row.last_error)}</p>` : ""}${trajectory ? trajectorySummary(row) : ""}${row.kind === "runtime" ? relations : ""}${overview}${task ? relations : ""}${task || trajectory ? `<section><h3>${task ? "Task文件" : "产物文件"}</h3><div id="files"${trajectory ? ' class="artifact-files" tabindex="0" aria-label="产物文件"' : ""}>加载中…</div></section>` : ""}${task ? `<details id="asset-json"><summary>task.json</summary></details>` : ""}</div>`;
+  const files = task || trajectory ? `<section><h3>${task ? "Task文件" : "产物文件"}</h3><div id="files"${trajectory ? ' class="artifact-files" tabindex="0" aria-label="产物文件"' : ""}>加载中…</div></section>` : "";
+  const content = `<div class="detail-content"><div class="chips">${row.tags.map((t) => tagChip(t, tags)).join("") || '<span class="muted">暂无标签</span>'}</div><dl class="facts${trajectory ? " trajectory-facts" : ""}"><dt>记录 ID</dt><dd>${esc(row.id)}</dd><dt>创建者</dt><dd>${esc(row.created_by)}</dd><dt>创建时间</dt><dd>${date(row.created_at)}</dd><dt>最后修改者</dt><dd>${esc(row.updated_by)}</dd><dt>最后修改时间</dt><dd>${date(row.updated_at)}</dd></dl>${row.last_error ? `<p class="error">${esc(row.last_error)}</p>` : ""}${trajectory ? trajectorySummary(row) : ""}${row.kind === "runtime" ? relations : ""}${overview}${task ? relations : ""}${files}${task ? `<details id="asset-json"><summary>task.json</summary></details>` : ""}${trajectory ? trajectoryTimeline : ""}</div>`;
+  dialog.innerHTML = `<button class="detail-resize-handle" aria-label="调整详情面板宽度" title="拖动调整宽度"></button>${history.length ? `<div class="detail-nav"><button id="detail-back" class="quiet" aria-label="返回上一条详情"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 5-7 7 7 7M5 12h14"/></svg><span>返回</span></button>${closeButton}</div>` : ""}<div class="dialog-heading"><div class="detail-title"><h2>${esc(trajectory ? row.spec.name : row.name)}</h2>${!trajectory && row.pool_id ? '<button id="edit-asset" class="primary">编辑</button>' : ""}</div>${history.length ? "" : closeButton}</div>${trajectory ? `<div class="trajectory-layout">${content}${previewPane}</div>` : content}`;
   const back = dialog.querySelector("#detail-back");
   if (back)
     back.onclick = () =>
@@ -147,46 +154,46 @@ async function showAsset(id, history, view) {
     render();
   }
   if (!dialog.open) dialog.showModal();
-  dialog.scrollTop = scrollTop;
+  detailScroller(dialog).scrollTop = scrollTop;
   rememberDetail();
-  if (trajectory) {
-    await Promise.all([loadTrajectory(row, dialog, controller.signal), loadFiles(row, dialog, controller.signal, active, scrollTop)]);
-  }
-  if (task) {
+  if (task || trajectory) {
     await Promise.all([
-      loadFiles(row, dialog, controller.signal, active, scrollTop),
-      loadImages(row, dialog, controller.signal, active, scrollTop),
+      loadFiles(row, dialog, controller.signal, scrollTop),
+      trajectory ? loadTrajectory(row, dialog, controller.signal) : loadImages(row, dialog, controller.signal, scrollTop),
     ]);
   }
 }
 
-async function loadFiles(row, dialog, signal, active, scrollTop) {
+async function loadFiles(row, dialog, signal, scrollTop) {
   try {
-    const files = await api(`/${row.kind === "trajectory" ? "trajectories" : "tasks"}/${row.id}/files`, { signal });
-    if (!active()) return;
+    const trajectory = row.kind === "trajectory";
+    const path = trajectory ? `/trajectories/${row.id}/files?deliverables_only=true` : `/tasks/${row.id}/files`;
+    const files = await api(path, {signal});
+    if (signal.aborted) return;
     const container = dialog.querySelector("#files");
     container.innerHTML = files
       .map(
         (f) =>
           `<button class="file-row" data-file="${esc(f.path)}"><span>${esc(f.path)}</span><small>${formatSize(f.size)}</small></button>`,
       )
-      .join("");
-    container.querySelectorAll("[data-file]").forEach((button) => {
+      .join("") || '<span class="muted">暂无文件</span>';
+    if (trajectory) bindArtifactPreview(row, dialog, signal);
+    else container.querySelectorAll("[data-file]").forEach((button) => {
       button.onclick = () =>
         openFile(row, button.dataset.file).catch((e) => toast(e.message, true));
     });
-    if (scrollTop) dialog.scrollTop = scrollTop;
+    if (scrollTop) detailScroller(dialog).scrollTop = scrollTop;
   } catch (error) {
-    if (!active()) return;
+    if (signal.aborted) return;
     dialog.querySelector("#files").textContent = "文件列表加载失败";
     toast(error.message, true);
   }
 }
 
-async function loadImages(row, dialog, signal, active, scrollTop) {
+async function loadImages(row, dialog, signal, scrollTop) {
   const images = [...dialog.querySelectorAll("[data-path]")];
   const worker = async () => {
-    while (images.length && active()) {
+    while (images.length && !signal.aborted) {
       const img = images.shift();
       if (!/\.(png|jpe?g|webp|gif)$/i.test(img.dataset.path)) continue;
       try {
@@ -194,11 +201,11 @@ async function loadImages(row, dialog, signal, active, scrollTop) {
           `/tasks/${row.id}/file?path=${encodeURIComponent(img.dataset.path)}`,
           { raw: true, signal },
         );
-        if (!active()) return;
+        if (signal.aborted) return;
         const url = URL.createObjectURL(blob);
         blobUrls.push(url);
         img.onload = () => {
-          if (!active()) return;
+          if (signal.aborted) return;
           if (scrollTop) dialog.scrollTop = scrollTop;
           img.tabIndex = 0;
           img.setAttribute("role", "button");
@@ -213,7 +220,7 @@ async function loadImages(row, dialog, signal, active, scrollTop) {
         };
         img.src = url;
       } catch {
-        if (active()) img.alt = "图片暂时无法读取";
+        if (!signal.aborted) img.alt = "图片暂时无法读取";
       }
     }
   };
@@ -249,7 +256,6 @@ function editAsset(row) {
   );
 }
 async function openFile(row, path) {
-  if (row.kind === "trajectory") return openTrajectoryFile(row, path);
   const blob = await api(
     `/tasks/${row.id}/file?path=${encodeURIComponent(path)}`,
     { raw: true },

@@ -1,14 +1,17 @@
-const widthKey = "envweaver.detailWidth";
+const widthKey = name => `envweaver.${name}Width`;
 
 export function setupDetailPanel(dialog) {
   try {
-    const width = Number(localStorage.getItem(widthKey));
-    if (Number.isFinite(width) && width > 0)
-      dialog.style.setProperty("--detail-width", `${width}px`);
+    for (const name of ["detail", "trajectory"]) {
+      const width = Number(localStorage.getItem(widthKey(name)));
+      if (Number.isFinite(width) && width > 0)
+        dialog.style.setProperty(`--${name}-width`, `${width}px`);
+    }
   } catch {
     // Browser storage may be unavailable; resizing still works for this page.
   }
 
+  const name = () => dialog.classList.contains("trajectory-detail") ? "trajectory" : "detail";
   let drag = null;
   let outside = false;
   const bounds = () => {
@@ -21,7 +24,7 @@ export function setupDetailPanel(dialog) {
   const resize = (width) => {
     const { min, max } = bounds();
     dialog.style.setProperty(
-      "--detail-width",
+      `--${name()}-width`,
       `${Math.round(Math.max(min, Math.min(max, width)))}px`,
     );
   };
@@ -29,8 +32,8 @@ export function setupDetailPanel(dialog) {
     try {
       const width = dialog.open
         ? dialog.getBoundingClientRect().width
-        : parseFloat(dialog.style.getPropertyValue("--detail-width"));
-      if (width > 0) localStorage.setItem(widthKey, width);
+        : parseFloat(dialog.style.getPropertyValue(`--${name()}-width`));
+      if (width > 0) localStorage.setItem(widthKey(name()), width);
     } catch {
       // Keep the in-memory width when browser storage is unavailable.
     }

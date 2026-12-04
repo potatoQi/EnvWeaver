@@ -18,6 +18,13 @@ if __package__:
 
 
 def _operate(payload):
+    if payload["action"] == "entries":
+        names = []
+        for entry in Path(payload["root"]).iterdir():
+            if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+                raise ValueError("Rollout artifacts require regular files and directories")
+            names.append(entry.name)
+        return names
     if payload["action"] == "exists":
         return Path(payload["root"]).exists()
     if payload["action"] == "publish_directory":
@@ -123,7 +130,7 @@ def _dispatch(root, payload):
         host,
         ["python3", "-c", source],
         {**payload, "root": path},
-    ), replay=payload["action"] in {"exists", "read", "read_json", "fingerprint", "write", "publish", "remove"})
+    ), replay=payload["action"] in {"entries", "exists", "read", "read_json", "fingerprint", "write", "publish", "remove"})
     return json.loads(output)
 
 

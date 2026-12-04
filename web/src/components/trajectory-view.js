@@ -1,3 +1,4 @@
+import { showImage } from "./image-viewer.js";
 import { esc } from "./ui.js";
 import { renderJson } from "./json.js";
 
@@ -6,9 +7,8 @@ function isTrajectory(value) {
     && value.agent && typeof value.schema_version === "string" && value.schema_version.startsWith("ATIF-");
 }
 
-// Render only recorded execution. Request-context snapshots stay in the artifact viewer.
 export function renderTrajectory(target, trajectory, {
-  openEmbedded, openFile, openContent, mediaURL, onError,
+  openEmbedded, openTrajectory, openContent, mediaURL, onError,
   metricsTarget = null, continuation = false, startIndex = 0,
 }) {
   if (!isTrajectory(trajectory)) throw new Error("文件不是有效的 ATIF 轨迹");
@@ -29,7 +29,7 @@ export function renderTrajectory(target, trajectory, {
       const child = childrenById.get(ref.trajectory_id);
       const label = compaction ? `压缩过程 ${index + 1}` : undefined;
       if (child) return childLink(child, label);
-      if (ref.trajectory_path) return link(label || "子 Agent", () => openFile("agent/" + ref.trajectory_path, true), ref.trajectory_path);
+      if (ref.trajectory_path) return link(label || "子 Agent", () => openTrajectory("agent/" + ref.trajectory_path), ref.trajectory_path);
       return `<span class="danger-text">未找到子轨迹：${esc(ref.trajectory_id || ref.session_id)}</span>`;
     }).join("");
   }
@@ -44,11 +44,12 @@ export function renderTrajectory(target, trajectory, {
       if (part.type === "text") return content(part.text, trimLeading && index === 0);
       const path = part.source?.path;
       if (!path) return renderJson(part);
+      const url = esc(mediaURL("agent/" + path));
       if (part.type === "image") {
-        const index = actions.push(() => openFile("agent/" + path, false)) - 1;
-        return `<button class="trajectory-image" data-trajectory-action="${index}" aria-label="查看图片 ${esc(path)}"><img src="${esc(mediaURL("agent/" + path))}" alt="${esc(path)}" loading="lazy"></button>`;
+        const index = actions.push(button => showImage(button.querySelector("img"))) - 1;
+        return `<button class="trajectory-image" data-trajectory-action="${index}" aria-label="查看图片 ${esc(path)}"><img src="${url}" alt="${esc(path)}" loading="lazy"></button>`;
       }
-      return link(`${part.type} · ${path}`, () => openFile("agent/" + path, false), path);
+      return `<a class="text-button" href="${url}" download="${esc(path.split("/").pop())}">${esc(part.type)} · ${esc(path)}</a>`;
     }).join("");
   }
   function card(number, role, type, body, extra = "") {
@@ -89,7 +90,7 @@ export function renderTrajectory(target, trajectory, {
       }
       if (!body) body = card(number, roles[step.source] || step.source, "MESSAGE", "");
     }
-    return `<div class="trajectory-step" data-step="${esc(step.step_id)}">${body}</div>`;
+    return `<div class="trajectory-step">${body}</div>`;
   }).join("");
   // Preserve access when a producer saved a child without its call-site reference.
   const orphans = children.filter(child => !referenced.has(child));
@@ -100,7 +101,7 @@ export function renderTrajectory(target, trajectory, {
     const button = event.target.closest("[data-trajectory-action]");
     if (!button || button.disabled) return;
     button.disabled = true;
-    try { await actions[Number(button.dataset.trajectoryAction)](); }
+    try { await actions[Number(button.dataset.trajectoryAction)](button); }
     catch (error) { onError(error); }
     finally { button.disabled = false; }
   };

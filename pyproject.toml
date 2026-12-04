@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "envweaver"
-version = "0.0.4"
+version = "0.0.5"
 description = "Unified infrastructure for agent tasks, environments, and evaluation."
 readme = "README.md"
 license = "Apache-2.0"
@@ -21,7 +21,7 @@ dependencies = [
 Documentation = "https://potatoqi.github.io/EnvWeaver/"
 
 [project.optional-dependencies]
-management = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+management = ["markdown>=3.5,<4", "fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 desktop = [
     "vncdotool>=1.3,<2",
 ]

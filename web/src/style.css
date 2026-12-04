@@ -102,7 +102,7 @@ input[type="checkbox"] {
   flex-shrink: 0;
   accent-color: var(--primary);
 }
-header {
+body > header {
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -166,7 +166,7 @@ nav {
   min-height: 0;
   flex: 1;
 }
-aside {
+#workspace > aside {
   overflow: auto;
   width: 216px;
   flex-shrink: 0;
@@ -596,7 +596,8 @@ dialog.wide {
   height: 100dvh;
   max-height: 100dvh;
   --detail-max-width: 94vw;
-  width: max(360px, var(--detail-width, 700px));
+  --drawer-width: var(--detail-width, 700px);
+  width: max(360px, var(--drawer-width));
   max-width: var(--detail-max-width);
   border-radius: 0;
   padding: 20px;
@@ -605,7 +606,7 @@ dialog.wide {
   position: fixed;
   top: 0;
   bottom: 0;
-  right: min(max(360px, var(--detail-width, 700px)), var(--detail-max-width));
+  right: min(max(360px, var(--drawer-width)), var(--detail-max-width));
   transform: translateX(100%);
   width: 8px;
   min-height: 0;
@@ -894,11 +895,11 @@ summary {
   #advanced {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  header {
+  body > header {
     gap: 16px;
     padding: 0 12px;
   }
-  aside {
+  #workspace > aside {
     width: 174px;
   }
   main {
@@ -915,7 +916,7 @@ summary {
   #advanced {
     grid-template-columns: minmax(0, 1fr);
   }
-  header {
+  body > header {
     height: auto;
     min-height: 84px;
     padding: 8px 12px 0;
@@ -942,7 +943,7 @@ summary {
   #workspace {
     flex-direction: column;
   }
-  aside {
+  #workspace > aside {
     width: auto;
     padding: 8px 12px;
     border-right: 0;
@@ -1238,3 +1239,40 @@ summary {
 .asset-relations { margin-bottom: 16px; }
 
 .trajectory-metrics .json-view { margin: 0; }
+
+.trajectory-detail {
+  --drawer-width: var(--trajectory-width, min(94vw, 1640px));
+  container-type: inline-size;
+}
+.trajectory-detail .detail-resize-handle { position: absolute; left: 0; right: auto; transform: none; }
+.trajectory-detail[open] { display: flex; flex-direction: column; }
+.trajectory-layout {
+  flex: 1; min-height: 0; display: grid;
+  grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
+}
+.trajectory-layout > .detail-content { overflow: auto; padding-right: 18px; }
+.trajectory-timeline header, .artifact-preview header {
+  display: flex; align-items: center; gap: 4px; margin-bottom: 8px;
+}
+.trajectory-timeline header h3, .artifact-preview h3 { margin: 0; }
+.trajectory-timeline header button { padding: 4px; display: grid; place-items: center; }
+.trajectory-timeline header svg {
+  width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.7; fill: none;
+}
+.artifact-preview { display: flex; flex-direction: column; border-left: 1px solid var(--border); padding-left: 18px; min-height: 0; }
+.artifact-preview header { justify-content: space-between; }
+.preview-path { overflow-wrap: anywhere; color: var(--muted); margin-bottom: 8px; }
+.preview-canvas { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: #f8fafc; }
+.preview-canvas iframe { display: block; width: 100%; height: 100%; border: 0; background: white; }
+.preview-canvas img { max-width: 100%; height: auto; }
+.preview-canvas :is(p, pre) { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.artifact-files [aria-pressed="true"] { color: var(--primary); background: #eff4ff; }
+@container (max-width: 740px) {
+  .trajectory-layout { display: flex; flex-direction: column; overflow: auto; }
+  .trajectory-layout > .detail-content { display: contents; }
+  .trajectory-layout > *, .trajectory-layout .detail-content > * { flex-shrink: 0; }
+  .trajectory-layout .trajectory-timeline { order: 2; }
+  .artifact-preview { order: 1; height: 65vh; border: 0; padding: 16px 0 0; }
+}
+.trajectory-timeline header { position: sticky; top: 0; z-index: 1; background: #fff; }
+.trajectory-step .trace-card { scroll-margin-block-start: 36px; }

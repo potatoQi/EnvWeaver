@@ -114,6 +114,9 @@ def test_concurrent_saves_of_same_rollout_publish_one_record(tmp_path):
 def test_archive_stands_alone_and_is_idempotent(tmp_path):
     source = tmp_path / "source"
     result = rollout(source)
+    (source / "submission").mkdir()
+    (source / "submission/report.md").write_text("report")
+    (source / "notes.txt").write_text("notes")
     (source / "attempt-000002").mkdir()
     (source / "attempt-000002/result.json").write_text("must not archive")
     pool = TrajPool(tmp_path / "pool")
@@ -125,6 +128,8 @@ def test_archive_stands_alone_and_is_idempotent(tmp_path):
     assert read_json(ref)["metadata"]["tags"] == ["reviewed"]
     assert not (Path(ref).parent / "attempt-000002").exists()
     shutil.rmtree(source)
+    assert (Path(ref).parent / "submission/report.md").read_text() == "report"
+    assert (Path(ref).parent / "notes.txt").read_text() == "notes"
     agent = Path(ref).parent / "agent"
     for path in result["agent_result"]["artifacts"]["files"]:
         assert (agent / path).is_file()

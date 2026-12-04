@@ -21,5 +21,4 @@ export function showImage(source) {
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   document.body.append(dialog);
   dialog.showModal();
-  return dialog;
 }

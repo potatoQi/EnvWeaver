@@ -124,7 +124,7 @@ class TrajPool:
     def save(self, output_dir: str | Path) -> str | None:
         """
         Args:
-            output_dir: 一次已结束评测的产物目录，包含 result.json 和已有的 agent 目录；支持本地路径及 SSH 地址。
+            output_dir: 一次已结束评测的产物目录，保存 result.json、agent 审计目录和其余交付文件，跳过嵌套的重试目录；支持本地路径及 SSH 地址。
 
         Returns:
             池内 result.json 地址；重复保存返回原地址，不覆盖池内记录；completed_only=True 且不满足成品条件时返回 None。
@@ -151,6 +151,7 @@ class TrajPool:
                 if existing.get("id") != result["id"]:
                     raise FileExistsError(str(ref))
                 return str(ref)
+            entries = _dispatch(address, {"action": "entries"})
             with tempfile.TemporaryDirectory(
                 prefix=".archive-",
                 dir=self.root if isinstance(self.root, Path) else None,
@@ -158,15 +159,21 @@ class TrajPool:
                 stage = Path(temporary) / "rollout"
                 stage.mkdir()
                 # Read only this attempt, never the retry directories nested below it.
-                agent_address = join_address(address, "agent")
-                if _dispatch(agent_address, {"action": "exists"}):
-                    with local_source(agent_address) as source:
-                        for path in [source, *source.rglob("*")]:
-                            if path.is_symlink() or not (path.is_dir() or path.is_file()):
-                                raise ValueError(
-                                    "Rollout artifacts require regular files and directories"
-                                )
-                        shutil.copytree(source, stage / "agent")
+                for name in entries:
+                    if name == "result.json" or re.fullmatch(r"attempt-\d{6,}", name):
+                        continue
+                    with local_source(join_address(address, name)) as source:
+                        if source.is_symlink() or not (source.is_dir() or source.is_file()):
+                            raise ValueError("Rollout artifacts require regular files and directories")
+                        if source.is_dir():
+                            if stage.is_relative_to(source.resolve()) or any(
+                                p.is_symlink() or not (p.is_dir() or p.is_file())
+                                for p in source.rglob("*")
+                            ):
+                                raise ValueError("Rollout artifacts require regular files and directories")
+                            shutil.copytree(source, stage / name)
+                        else:
+                            shutil.copy2(source, stage / name)
                 validate_artifacts(result, stage / "agent")
                 result.pop("output_dir", None)
                 result.pop("traj_ref", None)

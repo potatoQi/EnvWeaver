@@ -50,7 +50,10 @@ class PoolFiles:
         )
         source += """\nimport sys
 try:
-    print(json.dumps({'result': pool_operation(json.load(sys.stdin))}))
+    result = pool_operation(json.load(sys.stdin))
+    if isinstance(result, bytes):
+        result = base64.b64encode(result).decode()
+    print(json.dumps({'result': result}))
 except (OSError, ValueError, KeyError) as error:
     print(json.dumps({'error': str(error), 'type': type(error).__name__}))
 """
@@ -62,7 +65,8 @@ except (OSError, ValueError, KeyError) as error:
                 "ValueError": ValueError,
             }.get(result["type"], OSError)
             raise cls(result["error"])
-        return result["result"]
+        body = result["result"]
+        return base64.b64decode(body, validate=True) if action == "read" else body
 
     def publish(self, directory, stage, expected=None):
         if isinstance(self.root, Path):
