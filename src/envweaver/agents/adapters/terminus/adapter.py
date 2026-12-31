@@ -39,9 +39,13 @@ class Terminus2Agent(CliAgent):
         options: Harbor 0.25.0 的 Terminus 2 参数字典，默认 None；例如 api_base、
             temperature、max_turns、model_info、llm_call_kwargs。
         cache: 是否使用 EnvWeaver 的安装缓存，默认 True。
+        terminus_max_retries: Terminus 2 每次查询的额外重试次数。填非负整数，0 表示不重试。
+            默认 None，沿用 Harbor 0.25.0 的 2 次重试。
+        harbor_llm_max_retries: Harbor 每次调用 LiteLLM 的额外重试次数。填非负整数，
+            0 表示不重试。默认 None，沿用 Harbor 0.25.0 的 2 次重试。
 
     Raises:
-        ValueError: model、env 或 options 无效，或覆盖了适配器管理的参数。
+        ValueError: model、env、options 或重试次数无效，或覆盖了适配器管理的参数。
         TypeError: cache 不是布尔值，或配置不能保存为 JSON。
     """
 
@@ -56,11 +60,24 @@ class Terminus2Agent(CliAgent):
         env: dict[str, str] | None = None,
         options: dict | None = None,
         cache: bool = True,
+        terminus_max_retries: int | None = None,
+        harbor_llm_max_retries: int | None = None,
     ):
         if not isinstance(model, str) or not model.strip():
             raise ValueError("model must be a nonempty string")
         if options is not None and not isinstance(options, dict):
             raise ValueError("options must be a dictionary")
+        retries = {}
+        for key, value in (
+            ("terminus_max_retries", terminus_max_retries),
+            ("harbor_llm_max_retries", harbor_llm_max_retries),
+        ):
+            if key in (options or {}):
+                raise ValueError(f"Pass {key} directly to Terminus2Agent, not in options")
+            if value is not None:
+                if type(value) is not int or value < 0:
+                    raise ValueError(f"{key} must be a nonnegative integer or None")
+                retries[key] = value
         reserved = {
             "model_name",
             "logs_dir",
@@ -78,7 +95,13 @@ class Terminus2Agent(CliAgent):
         super().__init__(model=model, env=env, cache=cache)
         self._config = json.loads(
             json.dumps(
-                {"model": model, "env": self._env, "options": options or {}, "cache": cache},
+                {
+                    "model": model,
+                    "env": self._env,
+                    "options": options or {},
+                    "cache": cache,
+                    **retries,
+                },
                 allow_nan=False,
             )
         )
@@ -144,7 +167,7 @@ class Terminus2Agent(CliAgent):
             target=self._remote + "/monkey_patches",
         )
         upload_model_capture(runtime, instance, self._remote)
-        settings = {key: self._config[key] for key in ("model", "env", "options")}
+        settings = {key: value for key, value in self._config.items() if key != "cache"}
         self._upload_text("config.json", json.dumps(settings))
         code, _ = self._execute(self._runner("prepare"), preparing=True)
         self._poll_native()

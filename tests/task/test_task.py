@@ -212,7 +212,7 @@ def test_context_failure_keeps_original_error_when_cleanup_also_fails(
 @pytest.mark.parametrize(
     "backend,operational",
     [
-        ("docker", {"startup_timeout": 90}),
+        ("docker", {"startup_timeout": 90, "cpu_policy": "pinned"}),
         (
             "qemu",
             {

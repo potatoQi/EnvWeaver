@@ -150,7 +150,7 @@ class Runtime:
             ValueError: 后端名称、配置或 setup 有误。
             OSError: 无法访问镜像、输入文件或存储目录，或缺少所需程序。
             envweaver.errors.RuntimeError: 环境启动、Python 准备或初始化文件传输失败，或准备命令返回非零退出码。
-            TimeoutError: 初始化命令或 SSH 操作超时。
+            TimeoutError: Docker 选核、初始化命令或 SSH 操作超时。
             subprocess.TimeoutExpired: Docker 或 QEMU 命令超时。
         """
         return self._start(ref, context, setup=setup, connection=connection)
@@ -209,7 +209,7 @@ class Runtime:
             instance: 要操作的 Instance。
             command: 命令字符串，或程序及参数列表，如 ["python3", "-c", "print(1)"]。
             cwd: 在容器或虚拟机内的哪个目录执行。
-            timeout: 最长执行秒数，None 表示不限时。
+            timeout: 命令执行时限，单位秒，默认 300。None 表示不限时。超时后另计清理时间。
 
         Returns:
             退出码、标准输出、标准错误。命令执行失败时返回非零退出码。

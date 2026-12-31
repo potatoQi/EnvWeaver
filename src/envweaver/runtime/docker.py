@@ -22,6 +22,7 @@ from ..errors import RuntimeError
 from ..models import Instance, RuntimeRef
 from ._bootstrap import prepare_python
 from ._connection import fixed_connection
+from ._cpu import cpu_count, parse_cpus, placement
 
 
 class DockerBackend:
@@ -96,6 +97,7 @@ class DockerBackend:
                 raise ValueError(f"{name} must be a shell command string")
         install_timeout = config.get("python_install_timeout", 300)
         positive(install_timeout, "python_install_timeout")
+        count = cpu_count(config)
         identity = "envweaver-" + uuid.uuid4().hex
         args = ["run", "-d", "--name", identity, "--label", "envweaver.managed=true"]
         for key, flag in [
@@ -112,10 +114,24 @@ class DockerBackend:
             args += ["--env", f"{key}={value}"]
         # Explicit user configuration; the package is not a daemon permission boundary.
         args += config.get("args", [])
-        args += [ref.image, *config.get("command", [])]
+        command = [ref.image, *config.get("command", [])]
+        timeout = config.get("startup_timeout", 120)
+        launched = False
         try:
-            cid = docker(*args, timeout=config.get("startup_timeout", 120))
+            if count is None:
+                launched = True
+                cid = docker(*args, *command, timeout=timeout)
+            else:
+                positive(timeout, "startup_timeout")
+                with placement(self, count, timeout) as (cpus, remaining):
+                    mask = ",".join(map(str, sorted(cpus)))
+                    launched = True
+                    cid = docker(*args, "--cpuset-cpus", mask, *command, timeout=remaining)
             info = json.loads(docker("inspect", cid))[0]
+            if count is not None:
+                actual = info["HostConfig"].get("CpusetCpus")
+                if not actual or parse_cpus(actual) != cpus:
+                    raise RuntimeError(f"Docker did not apply requested CPU set {mask}")
             if not info["State"]["Running"]:
                 raise RuntimeError("Container exited during startup; provide a long-lived command")
             # Docker commit does not include mounted data. Reject mounts instead of silently losing it.
@@ -138,9 +154,20 @@ class DockerBackend:
             instance = Instance(
                 cid, "docker", str(self.root) if self.root else None, data, host=self.host
             )
-            self.exec(instance, "true", None, 15)
+            if count is None:
+                self.exec(instance, "true", None, 15)
+            else:
+                # HostConfig records the requested mask. Parent cgroups can narrow it.
+                probe = [python, "-c", "import os; print(*sorted(os.sched_getaffinity(0)))"]
+                code, stdout, stderr = self.exec(instance, probe, None, 15)
+                if code or stdout.split() != mask.split(","):
+                    raise RuntimeError(
+                        f"Expected CPU set {mask}, observed {stdout.strip()!r}: {stderr.strip()}"
+                    )
             return instance
         except BaseException:
+            if not launched:
+                raise
             try:
                 docker("rm", "--force", identity)
             except Exception:

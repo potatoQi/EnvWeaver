@@ -117,8 +117,10 @@ def api(script, *, usage=None):
         worker.join()
 
 
-def make_agent(url, **options):
+def make_agent(url, *, terminus_max_retries=None, harbor_llm_max_retries=None, **options):
     return Terminus2Agent(
+        terminus_max_retries=terminus_max_retries,
+        harbor_llm_max_retries=harbor_llm_max_retries,
         model="openai/mock",
         env={"OPENAI_API_KEY": "terminus-test-secret", "LITELLM_LOCAL_MODEL_COST_MAP": "True"},
         options={
@@ -139,7 +141,8 @@ def make_agent(url, **options):
 START = "python3 /workspace/server.py >/workspace/service.log 2>&1 &"
 
 
-def test_patch_installation_keeps_official_files_and_is_idempotent():
+@pytest.mark.parametrize("limits", [{}, {"terminus_max_retries": 0, "harbor_llm_max_retries": 1}])
+def test_patch_installation_keeps_official_files_and_is_idempotent(limits):
     import subprocess
     from pathlib import Path
 
@@ -147,7 +150,7 @@ def test_patch_installation_keeps_official_files_and_is_idempotent():
 
     source = Path(monkey_patches.__file__).parent
     script = '''
-import hashlib, sys
+import hashlib, json, sys
 from pathlib import Path
 sys.path.insert(0, '/patches')
 from monkey_patches import install
@@ -156,23 +159,42 @@ from harbor.llms import chat, lite_llm
 paths = [Path(module.__file__) for module in (terminus_2, chat, lite_llm)]
 before = [hashlib.sha256(path.read_bytes()).digest() for path in paths]
 original = terminus_2.Terminus2._query_llm
-install()
+original_call = lite_llm.LiteLLM.call
+limits = json.loads(sys.argv[1])
+install(**limits)
 patched = terminus_2.Terminus2._query_llm
+patched_call = lite_llm.LiteLLM.call
 assert patched is not original
-install()
+assert (patched_call is not original_call) == bool(limits)
+install(**limits)
 assert terminus_2.Terminus2._query_llm is patched
+assert lite_llm.LiteLLM.call is patched_call
 assert [hashlib.sha256(path.read_bytes()).digest() for path in paths] == before
 '''
     subprocess.run(
         ["docker", "run", "--rm", "--network", "none", "--entrypoint", "python3",
          "--mount", f"type=bind,source={source},target=/patches/monkey_patches,readonly",
-         os.environ["ENVWEAVER_TEST_TERMINUS_IMAGE"], "-B", "-c", script],
+         os.environ["ENVWEAVER_TEST_TERMINUS_IMAGE"], "-B", "-c", script, json.dumps(limits)],
         check=True, capture_output=True, timeout=60,
     )
 
 
-@pytest.mark.parametrize("mode", ["short", "terminal", "full", "still_exceeded"])
-def test_context_recovery_patch_with_official_harbor(service_task, tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize(
+    "mode,limits",
+    [
+        ("short", {}),
+        ("terminal", {}),
+        ("full", {}),
+        ("still_exceeded", {}),
+        pytest.param(
+            "still_exceeded", {"terminus_max_retries": 0, "harbor_llm_max_retries": 0},
+            id="custom-retries",
+        ),
+    ],
+)
+def test_context_recovery_patch_with_official_harbor(
+    service_task, tmp_path, monkeypatch, mode, limits
+):
     """Run the official recovery code over HTTP, then verify and archive with Eval."""
     from envweaver import TrajPool
 
@@ -219,8 +241,10 @@ def test_context_recovery_patch_with_official_harbor(service_task, tmp_path, mon
     with api(script) as (url, requests):
         (result,) = eval(
             tasks=task,
-            agent=make_agent(url, enable_summarize=True, max_turns=8,
-                             proactive_summarization_threshold=0),
+            agent=make_agent(
+                url, enable_summarize=True, max_turns=8, proactive_summarization_threshold=0,
+                **limits,
+            ),
             config=EvalConfig(agent_timeout=90),
             output_dir=tmp_path / "run",
             traj_pool=TrajPool(root=tmp_path / "trajectories"),
@@ -758,6 +782,40 @@ def test_real_terminus_code_repair(service_task, tmp_path, monkeypatch):
     assert result["agent_stop_reason"] == "completed", result
     assert result["score_valid"] and result["verification_result"] == {"score": 1}, result
     assert not result["errors"], result
+
+
+@pytest.mark.parametrize(
+    "query,call,expected", [(0, 0, 1), (1, 0, 2), (0, 1, 2), (1, 1, 4)]
+)
+def test_request_retry_limits(service_task, tmp_path, monkeypatch, query, call, expected):
+    """Count actual HTTP attempts independently of whole-task retries."""
+    monkeypatch.setattr("envweaver.agents.adapters._cli._POLL_INTERVAL", 0.05)
+    task = replace(
+        service_task,
+        task_runtime_ref=replace(
+            service_task.task_runtime_ref,
+            image=os.environ["ENVWEAVER_TEST_TERMINUS_IMAGE"],
+            config={"command": ["sleep", "infinity"], "network": "host"},
+        ),
+        setup=None,
+    )
+    with api([(503, "temporarily unavailable")]) as (url, requests):
+        (result,) = eval(
+            tasks=task,
+            agent=make_agent(
+                url,
+                terminus_max_retries=query,
+                harbor_llm_max_retries=call,
+                llm_call_kwargs={"max_retries": 0},
+            ),
+            config=EvalConfig(agent_timeout=90, max_retries=0),
+            output_dir=tmp_path / "run",
+        )
+    assert [(e["stage"], e["type"]) for e in result["errors"]] == [
+        ("agent", "provider_transient")
+    ], result
+    assert len(requests) == expected
+    assert all(body["messages"] == requests[0][0]["messages"] for body, _ in requests)
 
 
 def test_retry_exhaustion_restarts_the_whole_trial(service_task, tmp_path, monkeypatch):

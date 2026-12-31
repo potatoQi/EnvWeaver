@@ -27,7 +27,8 @@ class NativeFiles:
         self.files = {}
         self._prefixes = {}
 
-    def poll(self, sources, *, archives=None):
+    def poll(self, sources, *, archives=None, chunks=None):
+        """Optionally deliver redacted JSONL chunks instead of retaining their full history."""
         if not sources:
             return False
         archives = archives or {}
@@ -89,7 +90,11 @@ class NativeFiles:
                 stream.write(text.encode("utf-8"))
                 stream.truncate()
             saved.append(name)
-            self.files[name] = self.files.get(name, "")[:prefix] + text
+            if chunks is not None and name.endswith(".jsonl"):
+                # A valid line without LF is visible but may change on the next read.
+                chunks[name] = (bool(start), text, text != complete)
+            else:
+                self.files[name] = self.files.get(name, "")[:prefix] + text
             if name.endswith(".jsonl"):
                 self._prefixes[name] = (
                     prefix + len(complete), written + len(complete.encode("utf-8")),

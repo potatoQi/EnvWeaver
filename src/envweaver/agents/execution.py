@@ -10,12 +10,32 @@ from pathlib import Path
 from .._io.paths import normalize_address
 from .._io.storage import local_source
 from .._util import positive, run_python, validate_cwd, validate_goal
+from ..errors import AgentError, ErrorType
 from ..models import Instance
 from ..runtime import Runtime
 from .output import AgentOutput, validate_result
 
 _claimed = weakref.WeakSet()
 _claim_lock = threading.Lock()
+
+
+class Finalization:
+    """Per-attempt handoff for adapters with independent terminal evidence."""
+
+    def __init__(self):
+        self.deadline = float("inf")
+        self.timeout = float("inf")
+        self.until = None
+        self.accepted = False
+
+    def begin(self, completed_by: float) -> bool:
+        """Switch the waiter to the finalization budget after a terminal receipt."""
+        self.until = time.monotonic() + self.timeout
+        return completed_by <= self.deadline
+
+    def check(self, now: float) -> None:
+        if self.until is not None and now >= self.until:
+            raise AgentError(ErrorType.SANDBOX, "Agent finalization exceeded its time limit")
 
 
 class AgentExecution:
@@ -25,6 +45,7 @@ class AgentExecution:
                 raise ValueError("Use a fresh Agent for each evaluation")
             _claimed.add(agent)
         self.agent = agent
+        self.finalization = getattr(agent, "_finalization", None)
         self.output = None
         self._lock = threading.RLock()
         self._cancelled = threading.Event()
@@ -101,7 +122,8 @@ class AgentExecution:
                     self._idle.set()
 
     def run(
-        self, goal: list[dict], runtime: Runtime, instance: Instance, output_dir: str | Path
+        self, goal: list[dict], runtime: Runtime, instance: Instance, output_dir: str | Path,
+        *, timeout=float("inf"), finalize_timeout=float("inf"),
     ) -> dict:
         address = normalize_address(output_dir)
         if isinstance(address, Path):
@@ -120,6 +142,9 @@ class AgentExecution:
             self._state = "running"
             self._idle.clear()
         started = time.monotonic()
+        if self.finalization is not None:
+            self.finalization.deadline = started + timeout
+            self.finalization.timeout = finalize_timeout
         try:
             self._check_stopped()
             self.preflight(goal=goal)
@@ -162,7 +187,7 @@ class AgentExecution:
         with self._lock:
             return self.output.result
 
-    def stop(self, timeout: float = 30) -> None:
+    def stop(self, timeout: float = 30, *, allow_finalization=False) -> None:
         positive(timeout, "timeout")
         with self._lock:
             if self._state in ("new", "finished", "stopped"):
@@ -186,7 +211,12 @@ class AgentExecution:
             raise TimeoutError("Agent stop exceeded timeout")
         if errors:
             raise errors[0]
-        if not self._idle.wait(max(0, deadline - time.monotonic())):
-            raise TimeoutError("Agent is still executing after stop")
+        while not self._idle.is_set():
+            if allow_finalization and self.finalization and self.finalization.until is not None:
+                deadline = self.finalization.until
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Agent is still executing after stop")
+            self._idle.wait(min(0.05, remaining))
         with self._lock:
             self._state = "stopped"

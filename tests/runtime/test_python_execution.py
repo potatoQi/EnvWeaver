@@ -44,6 +44,23 @@ def test_python_timeout(python_target):
         )
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux command sessions")
+def test_nested_group_timeout(python_target, tmp_path):
+    # The leader exits, but its child must not keep the command channel open.
+    child = "import time; time.sleep(1.5); open('late', 'w').close()"
+    source = (
+        "import subprocess, sys; "
+        f"subprocess.Popen([sys.executable, '-c', {child!r}], process_group=0); "
+        "open('started', 'w').close()"
+    )
+    with pytest.raises(TimeoutError, match="Command exceeded"):
+        Runtime().exec(
+            python_target, [sys.executable, "-c", source], cwd=str(tmp_path), timeout=0.4
+        )
+    assert (tmp_path / "started").exists()
+    assert not (tmp_path / "late").exists()
+
+
 def test_configured_python_with_spaces(python_target, tmp_path):
     executable = tmp_path / "Python with spaces"
     executable.symlink_to(sys.executable)

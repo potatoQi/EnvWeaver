@@ -70,7 +70,7 @@ class DownloadCache:
             None。
 
         Raises:
-            ValueError: 地址或校验值无效，或下载内容与校验值不符。
+            ValueError: 地址或校验值无效，或下载三次后内容仍与校验值不符。
             OSError: 下载或文件访问失败；网络失败最多尝试三次。
         """
         self._download(url=url, checksum=checksum, target=target, proxies=proxies)
@@ -155,11 +155,16 @@ class DownloadCache:
                     length = response.headers.get("Content-Length")
                     if length is not None and count != int(length):
                         raise OSError("Incomplete download")
-                if digest is not None:
-                    with path.open("rb") as stream:
-                        if hashlib.file_digest(stream, algorithm).hexdigest() != digest:
-                            raise ValueError("Download checksum mismatch")
-                return
+                if digest is None:
+                    return
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, algorithm).hexdigest() == digest:
+                        return
+                if attempt == 2:
+                    raise ValueError("Download checksum mismatch")
+                # A proxy can silently truncate an unframed response. Never resume
+                # from bytes whose integrity check has already failed.
+                path.write_bytes(b"")
             except InterruptedError:
                 raise
             except (OSError, http.client.HTTPException) as error:
@@ -170,11 +175,11 @@ class DownloadCache:
                 if isinstance(error, urllib.error.HTTPError):
                     if error.code < 500 and error.code not in {408, 429}:
                         raise
-                if cancelled is not None:
-                    if cancelled.wait(0.5 * 2**attempt):
-                        _check_cancelled(cancelled)
-                else:
-                    time.sleep(0.5 * 2**attempt)
+            if cancelled is not None:
+                if cancelled.wait(0.5 * 2**attempt):
+                    _check_cancelled(cancelled)
+            else:
+                time.sleep(0.5 * 2**attempt)
 
     def _metadata(self, *, url, target, validate, proxies=None, cancelled=None):
         """Cache immutable public metadata; callers must supply a version-specific URL.

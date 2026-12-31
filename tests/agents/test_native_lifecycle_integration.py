@@ -35,7 +35,7 @@ def wait_for(condition, future, timeout=20):
     pytest.fail("CLI did not reach the expected state")
 
 
-def start_api(kind, scenario, command):
+def start_api(kind, scenario, command, *, session_ids=None):
     requests = []
     blocked = threading.Event()
     release = threading.Event()
@@ -46,6 +46,8 @@ def start_api(kind, scenario, command):
 
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if session_ids is not None:
+                session_ids.append(self.headers.get("X-Session-Id"))
             requests.append(request)
             if scenario == "disconnect_after_tool" and len(requests) == 2:
                 streaming = kind == "codex" or request.get("stream")
@@ -187,7 +189,10 @@ def test_native_lifecycle(tmp_path, monkeypatch, kind, scenario):
             "Path('tool.pid').write_text(str(os.getpid()));time.sleep(120);Path('late-tool').touch()"
         )
         command += " && " + shlex.join([str(python), "-c", waiting])
-    server, worker, requests, blocked, release = start_api(kind, scenario, command)
+    session_ids = []
+    server, worker, requests, blocked, release = start_api(
+        kind, scenario, command, session_ids=session_ids,
+    )
     url = f"http://127.0.0.1:{server.server_port}/v1"
     config = tmp_path / "config"
     config.mkdir()
@@ -216,7 +221,7 @@ def test_native_lifecycle(tmp_path, monkeypatch, kind, scenario):
         agent = PiAgent(model="mock/mock", env=env, extra_args=["--thinking", "off"])
         agent_execution = AgentExecution(agent)
     else:
-        agent = MiniSweAgent(model="openai/mock", env=env)
+        agent = MiniSweAgent(model="openai/mock", env=env, session_id_headers=["X-Session-Id"])
         agent_execution = AgentExecution(agent)
     # Record the supervised PID while preserving the actual CLI command, including npm wrappers.
     native_command = agent._command
@@ -256,6 +261,9 @@ def test_native_lifecycle(tmp_path, monkeypatch, kind, scenario):
             assert result["output"] and len(requests) == (
                 3 if scenario in ("retry", "retry_after_tool", "disconnect_after_tool") else 2
             )
+        if kind == "mini":
+            trajectory = json.loads((output / "trajectory.json").read_text())
+            assert session_ids and set(session_ids) == {trajectory["session_id"]}
         # CLI wrappers and their real engines carry this attempt's private paths.
         alive = []
         marker = (agent._remote + "/").encode()

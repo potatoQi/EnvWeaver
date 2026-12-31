@@ -148,12 +148,15 @@ async def execute(action, root):
     from monkey_patches import install as install_patches
 
     install(root / "model-calls.jsonl")
-    install_patches()
+    config = json.loads((root / "config.json").read_text())
+    install_patches(
+        terminus_max_retries=config.get("terminus_max_retries"),
+        harbor_llm_max_retries=config.get("harbor_llm_max_retries"),
+    )
     from harbor.agents.terminus_2.terminus_2 import Terminus2
     from harbor.agents.terminus_2.tmux_session import TmuxSession
     from harbor.models.agent.context import AgentContext
 
-    config = json.loads((root / "config.json").read_text())
     context = AgentContext()
     state = {"completed": False, "error": None, "usage": {}, "trajectories": {}}
     session = root.name.replace("-", "_")

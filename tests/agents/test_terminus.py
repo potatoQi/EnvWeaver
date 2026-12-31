@@ -59,6 +59,25 @@ def test_invalid_configuration(options):
         Terminus2Agent(**{"model": "openai/test", **options})
 
 
+@pytest.mark.parametrize("key", ["terminus_max_retries", "harbor_llm_max_retries"])
+@pytest.mark.parametrize("value", [-1, True, False, "1", 0.0])
+def test_invalid_retry_limits(key, value):
+    with pytest.raises(ValueError, match=key):
+        Terminus2Agent(model="openai/test", **{key: value})
+
+
+@pytest.mark.parametrize("key", ["terminus_max_retries", "harbor_llm_max_retries"])
+def test_retry_limits_belong_to_adapter_and_survive_clone(key):
+    baseline = Terminus2Agent(model="openai/test")
+    assert key not in baseline.config
+    assert Terminus2Agent(model="openai/test", **{key: None}).config == baseline.config
+    with pytest.raises(ValueError, match=key):
+        Terminus2Agent(model="openai/test", options={key: 0})
+    options = {"llm_call_kwargs": {"max_retries": 1}}
+    agent = Terminus2Agent(model="openai/test", options=options, **{key: 0})
+    assert agent.new().config == {**baseline.config, "options": options, key: 0}
+
+
 def test_clone_is_independent_and_no_harbor_needed():
     agent = Terminus2Agent(model="openai/test", env={"KEY": "secret"}, options={"max_turns": 2})
     clone = agent.new()

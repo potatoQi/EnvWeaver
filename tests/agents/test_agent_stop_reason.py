@@ -44,6 +44,7 @@ def test_other_limit_preserves_provider_details():
     ("BadRequestError", "litellm.BadRequestError: OpenAIException - Invalid API key", ErrorType.AUTHENTICATION),
     ("BadRequestError", "litellm.BadRequestError: OpenAIException - context length exceeded", ErrorType.CONTEXT_LIMIT),
     ("APIConnectionError", "connection reset", ErrorType.PROVIDER_TRANSIENT),
+    ("RepeatedFormatError", "", ErrorType.OTHER_LIMIT),
     ("UnrecognizedError", "", ErrorType.UNKNOWN),
 ])
 def test_mini_reads_error_from_exit_event(tmp_path, monkeypatch, status, detail, expected):
@@ -68,3 +69,4 @@ def test_mini_reads_error_from_exit_event(tmp_path, monkeypatch, status, detail,
     agent._poll_native()
     assert isinstance(agent._run_error, AgentError)
     assert agent._run_error.type is expected
+    assert status in str(agent._run_error)

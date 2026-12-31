@@ -3,7 +3,8 @@
 import asyncio
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from PIL import Image
+from pydantic import BaseModel, Field, ValidationError
 from stirrup import ImageContentBlock
 from stirrup.tools.code_backends.base import CodeExecToolProvider, CommandResult
 from task_command import execute
@@ -56,4 +57,14 @@ class TaskWorkspace(CodeExecToolProvider):
         )
 
     async def view_image(self, path):
-        return ImageContentBlock(data=await self.read_file_bytes(path))
+        data = await self.read_file_bytes(path)
+        # Stirrup converts ValueError to a failed tool result and continues the session.
+        try:
+            return ImageContentBlock(data=data)
+        except Image.DecompressionBombError as exc:
+            raise ValueError(
+                "Image exceeds the pixel limit. Regenerate it at a smaller size before viewing."
+            ) from exc
+        except (OSError, SyntaxError, ValidationError) as exc:
+            # Decoder and validation errors can include the raw file contents.
+            raise ValueError("Cannot view an invalid or unsupported image.") from exc

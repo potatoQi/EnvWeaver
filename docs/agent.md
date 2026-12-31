@@ -4,6 +4,8 @@ Agent 为 [Eval](evaluation.md) 提供统一的执行接口。创建 Agent 对�
 
 带 `cache` 参数的 Agent 默认复用准备阶段有校验值的安装包，可传 `cache=False` 关闭。缓存目录通过当前进程的 `ENVWEAVER_CACHE_DIR` 设置，默认 `~/.cache/envweaver/downloads`，容量为 30 GiB。
 
+需要 pip 的 Agent 优先使用沙箱已有的 pip。缺少 pip 时，沙箱需要 Python 3.8 或更高版本。EnvWeaver 会按沙箱的 Python 版本选择固定的 pip 安装包，校验后放在本次 Agent 的私有目录。首次下载需要能访问 `files.pythonhosted.org`。设置 `cache=False` 时由沙箱直接下载，仍会校验文件。
+
 已支持的 Agent：[Claude Code](#claude-code-agent)、[Codex CLI](#codex-agent)、[Pi](#pi-agent)、[OpenClaw](#openclaw-agent)、[ALE Claw](#ale-claw-agent)、[Stirrup](#stirrup-agent)、[mini-swe-agent](#mini-swe-agent)、[Claw-Eval](#claw-eval-agent)、[Terminus 2](#terminus-agent)、[自定义 Agent](#custom-agent)。
 
 ## ClaudeCodeAgent {#claude-code-agent}
@@ -114,6 +116,18 @@ results = eval(tasks=tasks, agent=agent, output_dir="outputs/ale-claw")
 
 ## StirrupAgent {#stirrup-agent}
 
+`code_exec` 与 [Runtime.exec](runtime.md#exec) 共用命令超时处理。单条命令超时后，模型可以继续做题，整题的 Agent 时限仍继续计时。
+
+单次做题回复因输出上限被截断时，默认每次做题尝试可纠错一次。Agent 保留已有对话和沙箱文件，用临时提示要求模型缩短回复、分步操作。截断的工具调用不会执行。纠错沿用原来的推理设置，计入 `max_turns` 和 `agent_timeout`。剩余轮数或纠错次数不足时以 `token_limit` 停止。设置 `max_truncation_recoveries=0` 可关闭。
+
+设置 `submission_dir` 后，`finish` 只接受该目录内的文件。完整、按时的提交保存在
+`agent_result.metadata.submitted_files`，键为提交路径，值为相对于 `agent/` 的文件路径。
+超过时限或无法确认按时提交时，已取回的文件只记录在 `late_submission_files` 中，供排查使用。
+`metadata.submission_margin_seconds` 为提交时剩余做题秒数的保守估计，负值表示无法确认按时完成。
+未提交的工作文件不会自动归档。主动放弃记录为 `abandoned=true`。
+
+轨迹格式转换失败时，可在 `metadata.trajectory_export_error` 查看原因。已保存的提交和最近一次有效轨迹仍可读取。
+
 <div class="table-responsive" markdown="1">
 
 ::: envweaver.StirrupAgent
@@ -131,7 +145,9 @@ agent = StirrupAgent(
     model="openai/Qwen3.5-9B",
     context_window_tokens=131072,
     max_tokens=16384,
-    client_kwargs={"api_base": gateway_url, "temperature": 0.7},
+    stirrup_max_retries=1,
+    max_truncation_recoveries=1,
+    client_kwargs={"api_base": gateway_url, "temperature": 0.7, "max_retries": 0},
     env={"OPENAI_API_KEY": api_key},
     view_image=True,
     submission_dir="/workspace",
@@ -141,6 +157,8 @@ results = eval(tasks=tasks, agent=agent, output_dir="outputs/stirrup")
 ```
 
 ## MiniSweAgent {#mini-swe-agent}
+
+连续格式错误达到上限时，Eval 将 `agent_stop_reason` 记为 `other_limit`，保留原生退出原因 `RepeatedFormatError`，并在确认 Agent 停止后验证已有成果。
 
 <div class="table-responsive" markdown="1">
 
@@ -155,7 +173,11 @@ results = eval(tasks=tasks, agent=agent, output_dir="outputs/stirrup")
 ```python
 from envweaver import MiniSweAgent
 
-agent = MiniSweAgent(model=model_name, env=agent_env)
+agent = MiniSweAgent(
+    model=model_name,
+    env=agent_env,
+    session_id_headers=["X-Session-Id"],
+)
 ```
 
 ## ClawEvalAgent {#claw-eval-agent}
@@ -210,8 +232,11 @@ from envweaver import Terminus2Agent
 agent = Terminus2Agent(
     model="openai/Qwen3.8-27B",
     env={"OPENAI_API_KEY": api_key},
+    terminus_max_retries=0,
+    harbor_llm_max_retries=1,
     options={
         "api_base": base_url,
+        "llm_call_kwargs": {"max_retries": 0},
         "model_info": {
             "max_input_tokens": 262144,
             "max_output_tokens": 8192,
@@ -221,6 +246,10 @@ agent = Terminus2Agent(
     },
 )
 ```
+
+上例将重试留给 Harbor 的 LiteLLM 调用层。若普通对话请求持续超时，且服务端没有额外重试，首次请求加上一次重试，最多发送两次。Terminus 2 和 Harbor 的重试次数分别生效。两层都填 1 时，底层客户端关闭重试，一次查询最多发送四次。
+
+`terminus_max_retries` 和 `harbor_llm_max_retries` 直接传给 `Terminus2Agent`。上例通过 `options["llm_call_kwargs"]["max_retries"]` 关闭 OpenAI 客户端重试。`EvalConfig.max_retries` 只控制整题重试。
 
 <details id="custom-agent" class="mt-5" markdown="1">
 <summary>自定义 Agent</summary>

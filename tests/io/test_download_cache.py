@@ -14,6 +14,7 @@ def origin():
         body = b"original artifact" * 100
         requests = 0
         truncated = False
+        unframed = False
         ranges = []
         user_agents = []
         resume = False
@@ -30,7 +31,8 @@ def origin():
                 self.send_header(
                     "Content-Range", f"bytes {offset}-{len(self.body) - 1}/{len(self.body)}"
                 )
-            self.send_header("Content-Length", str(len(self.body) - offset))
+            if not self.unframed:
+                self.send_header("Content-Length", str(len(self.body) - offset))
             self.end_headers()
             if self.truncated and self.requests == 1:
                 self.wfile.write(self.body[:10])
@@ -90,6 +92,18 @@ def test_partial_download_retries_and_never_publishes_partial_data(tmp_path, ori
     assert (tmp_path / "output").read_bytes() == handler.body
 
 
+def test_silent_truncation_restarts_from_zero_and_reuses_verified_bytes(tmp_path, origin):
+    url, handler = origin
+    handler.unframed = handler.truncated = handler.resume = True
+    cache = DownloadCache(tmp_path / "cache")
+    for name in ("cold", "warm"):
+        target = tmp_path / name
+        cache.download(url=url, checksum=checksum(handler.body), target=target, proxies={})
+        assert target.read_bytes() == handler.body
+    assert handler.requests == 2
+    assert not handler.ranges
+
+
 def test_corrupt_cache_is_downloaded_again(tmp_path, origin):
     url, handler = origin
     cache = DownloadCache(tmp_path / "cache")
@@ -146,6 +160,7 @@ def test_bad_digest_preserves_target_and_does_not_fill_cache(tmp_path, origin):
     cache = DownloadCache(tmp_path / "cache")
     with pytest.raises(ValueError, match="checksum mismatch"):
         cache.download(url=url, checksum="sha256:" + "0" * 64, target=target, proxies={})
+    assert handler.requests == 3
     assert target.read_bytes() == b"previous result"
     assert not list(cache.root.glob("*.data"))
     assert not [p for p in cache.root.iterdir() if p.suffix != ".lock"]

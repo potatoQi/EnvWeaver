@@ -266,3 +266,96 @@ def test_save_preserves_written_files_without_sync(tmp_path):
         backend = DockerBackend()
         for record in saved_records(tmp_path / "records"):
             backend._docker("image", "rm", record["metadata"]["tag"], host=record["metadata"]["host"])
+
+
+def _start_pinned(host, ref):
+    return Runtime(host=host).start(ref)
+
+
+def test_pinned_concurrent_processes_and_cleanup():
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
+
+    from envweaver.errors import RuntimeError as SandboxError
+
+    host = os.environ.get("ENVWEAVER_TEST_DOCKER_HOST")
+    rt = Runtime(host=host)
+    ref = rt.create(
+        backend="docker", image=os.environ["ENVWEAVER_TEST_DOCKER"],
+        config={"command": ["sleep", "infinity"], "cpu_policy": "pinned", "cpus": 0.5},
+    )
+
+    def mask(instance):
+        code, stdout, stderr = rt.exec(
+            instance, ["python3", "-c", "import os; print(*os.sched_getaffinity(0))"]
+        )
+        assert code == 0, stderr
+        assert len(stdout.split()) == 1
+        return int(stdout.strip())
+
+    instances = []
+    try:
+        with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
+            futures = [pool.submit(_start_pinned, host, ref) for _ in range(2)]
+        instances.extend(f.result() for f in futures if f.exception() is None)
+        for future in futures:
+            future.result()
+        first, second = map(mask, instances)
+        if host or len(os.sched_getaffinity(0)) >= 2:
+            assert first != second
+        rt.close(instances[0])
+        instances.pop(0)
+        with pytest.raises(SandboxError, match="Setup exited"):
+            rt.start(ref, setup={"command": "exit 42", "timeout": 10})
+        instances.append(rt.start(ref))
+        assert mask(instances[-1]) == first
+    finally:
+        for instance in instances:
+            rt.close(instance)
+
+
+def test_eval_pins_only_task_and_restores_quota_on_next_run(tmp_path, monkeypatch):
+    from envweaver import EvalConfig, Task, eval
+    from tests.agents.helpers import CooperativeAgent
+
+    class ProbeAgent(CooperativeAgent):
+        def run(self, goal, *, runtime, instance, output, cwd):
+            return output.finish([{"type": "text", "text": "done"}])
+
+    runtime = Runtime(host=os.environ.get("ENVWEAVER_TEST_DOCKER_HOST"))
+    ref = runtime.create(
+        backend="docker", image=os.environ["ENVWEAVER_TEST_DOCKER"],
+        config={"command": ["sleep", "infinity"], "cpus": 1},
+    )
+    entry = tmp_path / "check" / "run.py"
+    entry.parent.mkdir()
+    entry.write_text("print('{\"score\":1}')\n")
+    task = Task(
+        name="cpu", task_ref="cpu-test", goal=[{"type": "text", "text": "run"}],
+        metadata={}, context=[], cwd="/", task_runtime_ref=ref, verifier_runtime_ref=ref,
+        verifier=Verifier(entry=entry, runtime=runtime, timeout=10, requires_task_instance=False),
+    )
+    masks = []
+    start = DockerBackend.start
+
+    def record(self, *args, **kwargs):
+        instance = start(self, *args, **kwargs)
+        try:
+            masks.append(self._docker(
+                "inspect", "--format", "{{.HostConfig.CpusetCpus}}", instance.id, host=self.host
+            ))
+        except BaseException:
+            self.close(instance)
+            raise
+        return instance
+
+    monkeypatch.setattr(DockerBackend, "start", record)
+    for policy in ("pinned", "quota"):
+        result, = eval(
+            tasks=task, agent=ProbeAgent(), output_dir=tmp_path / policy,
+            config=EvalConfig(task_runtime_config={"cpu_policy": policy}),
+        )
+        assert not result["errors"], result
+        assert result["verification_result"]["score"] == 1
+    assert masks[0].isdigit() and masks[1:] == ["", "", ""]
+    assert "cpu_policy" not in ref.config

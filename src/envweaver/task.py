@@ -23,7 +23,7 @@ from .verifier import Verifier
 def _task_runtime(ref: RuntimeRef) -> dict:
     """Keep task requirements, excluding the producer's EnvWeaver settings."""
     omitted = {
-        "docker": {"startup_timeout"},
+        "docker": {"startup_timeout", "cpu_policy"},
         "qemu": {
             "disk_dir",
             "save_mode",

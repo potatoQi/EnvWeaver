@@ -105,6 +105,8 @@ def test_context_overflow_and_ordinary_bad_request(code, explanation, expected):
     ("PermissionDeniedError", "HTTP 503", ErrorType.AUTHENTICATION),
     ("ContextWindowExceededError", "invalid API key", ErrorType.CONTEXT_LIMIT),
     ("LimitsExceeded", "", ErrorType.OTHER_LIMIT),
+    ("RepeatedFormatError", "", ErrorType.OTHER_LIMIT),
+    ("UnrecognizedError", "RepeatedFormatError", ErrorType.UNKNOWN),
     ("TimeExceeded", "", ErrorType.TIMEOUT),
     ("APIConnectionError", "opaque", ErrorType.PROVIDER_TRANSIENT),
     ("RateLimitError", "context length exceeded", ErrorType.PROVIDER_TRANSIENT),

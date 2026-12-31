@@ -8,13 +8,23 @@ from ...trajectory.atif import add_step, context, document
 from . import Media
 
 
-def convert(events, output, *, session_id, read_remote=None, native_messages=None):
-    doc = document(output.result["metadata"], session_id)
+class Conversion:
+    """State needed to append events without replaying historical model requests."""
+
+    def __init__(self, output, session_id, read_remote=None):
+        self.doc = document(output.result["metadata"], session_id)
+        self.media = Media(output, read_remote)
+        self.steps = {}
+        self.previous = []
+
+
+def convert(events, output, *, session_id, read_remote=None, native_messages=None, state=None):
+    if state is None:
+        state = Conversion(output, session_id, read_remote)
+    doc, media, steps = state.doc, state.media, state.steps
     harness = doc["agent"]["name"]
-    media = Media(output, read_remote)
-    steps = {}
     unresolved = set()
-    previous = []
+    previous = state.previous
 
     def content(value):
         if isinstance(value, str) or value is None:
@@ -133,6 +143,8 @@ def convert(events, output, *, session_id, read_remote=None, native_messages=Non
             if "choices" not in data:
                 step["extra"]["response_conversion_missing"] = True
             choice = (data.get("choices") or [{}])[0]
+            if harness == "stirrup" and choice.get("finish_reason") in ("length", "max_tokens"):
+                step["extra"].update(response_status="failed", response_incomplete=True)
             message = choice.get("message") or {}
             step["message"] = content(message.get("content"))
             step["extra"]["native_response"] = data
@@ -186,6 +198,7 @@ def convert(events, output, *, session_id, read_remote=None, native_messages=Non
                 }
             )
 
+    state.previous = previous
     if native_messages:
         collect_results(native_messages)
     doc["extra"] = {"media_missing": media.missing}

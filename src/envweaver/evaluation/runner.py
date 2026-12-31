@@ -28,7 +28,7 @@ from .failure import StageTimeout, can_retry, classify, stop_reason
 from .panel import _Panel
 from .store import EvalStore, fingerprint
 
-_CLEANUP_TIMEOUT = 30
+_CLEANUP_TIMEOUT = 60
 
 
 @dataclass
@@ -36,7 +36,9 @@ class EvalConfig:
     """
     Args:
         setup_timeout: Setup 总时限，单位秒，默认 600；小于 task.setup.timeout 时 warning，继续执行。
-        agent_timeout: Agent Run 总时限，单位秒，默认 10800（3 小时）。
+        agent_timeout: Agent 执行时限，单位秒，默认 10800（3 小时）。排队不计时。
+        agent_finalize_timeout: 支持独立完成确认的 Agent 收到终态后保存结果和轨迹的时限，
+            单位秒，默认 300。此时不能再做题。其他 Agent 的收尾仍计入 agent_timeout。
         verify_timeout: 验证程序时限，不包含材料复制；默认使用 task.verifier.timeout，小于它时 warning，继续执行。
         task_runtime_config: 与 task_runtime_ref.config 递归合并，同名值以本次为准，默认 {}。
         verifier_runtime_config: 与 verifier_runtime_ref.config 递归合并，同名值以本次为准，默认 {}。
@@ -52,6 +54,7 @@ class EvalConfig:
 
     setup_timeout: float = 600
     agent_timeout: float = 10800
+    agent_finalize_timeout: float = 300
     verify_timeout: float | None = None
     task_runtime_config: dict = field(default_factory=dict)
     verifier_runtime_config: dict = field(default_factory=dict)
@@ -65,7 +68,7 @@ class EvalConfig:
         if isinstance(self.max_retries, bool) or not isinstance(self.max_retries, int) or self.max_retries < 0:
             raise ValueError("max_retries must be a nonnegative integer")
         positive(self.retry_delay, "retry_delay")
-        for name in ("setup_timeout", "agent_timeout", "verify_timeout"):
+        for name in ("setup_timeout", "agent_timeout", "agent_finalize_timeout", "verify_timeout"):
             value = getattr(self, name)
             if name == "verify_timeout" and value is None:
                 continue
@@ -102,22 +105,45 @@ class _Worker:
             except BaseException as error:
                 self.error = error
             finally:
+                self.ended = time.monotonic()
                 self.done.set()
 
         threading.Thread(target=run, daemon=True, name="envweaver-eval-stage").start()
 
-    def wait(self, timeout=None, cancel=None):
+    def wait(self, timeout=None, cancel=None, *, finalization=None):
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             if cancel is not None and cancel.is_set():
                 raise InterruptedError("Evaluation cancelled")
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if remaining is not None and remaining <= 0:
-                raise StageTimeout(f"Stage exceeded {timeout} seconds")
-            if self.done.wait(0.05 if remaining is None else min(0.05, remaining)):
+            finished = self.done.is_set()
+            now = self.ended if finished else time.monotonic()
+            if finalization is not None and finalization.until is not None:
+                finalization.check(now)
+                deadline = finalization.until
+            if finished:
                 if self.error is not None:
                     raise self.error
                 return self.value
+            remaining = None if deadline is None else deadline - now
+            if remaining is not None and remaining <= 0:
+                raise StageTimeout(f"Stage exceeded {timeout} seconds")
+            self.done.wait(0.05 if remaining is None else min(0.05, remaining))
+
+
+def _recover_submission(worker, agent):
+    """Resolve a deadline race only after the adapter and worker have stopped."""
+    cause = worker.error
+    handoff = agent.finalization
+    if cause is not None and not isinstance(cause, InterruptedError):
+        transient = isinstance(cause, AgentError) and cause.type == ErrorType.PROVIDER_TRANSIENT
+        if transient or (handoff and not stop_reason(cause).should_verify):
+            raise cause
+        return None
+    if handoff is not None:
+        handoff.check(worker.ended)
+        if handoff.accepted:
+            return agent.output.result
+    return None
 
 
 class _Concurrency:
@@ -226,11 +252,14 @@ def _evaluate(task, agent, config, output_dir, panel, key, cancelled, record_res
     setup_worker = None
     stop_attempted = False
 
-    def stop_agent():
+    def stop_agent(*, expired=False):
         nonlocal stop_attempted
         stop_attempted = True
         try:
-            _Worker(lambda: agent.stop(timeout=_CLEANUP_TIMEOUT)).wait(_CLEANUP_TIMEOUT)
+            extra = config.agent_finalize_timeout if expired and agent.finalization else None
+            _Worker(lambda: agent.stop(timeout=_CLEANUP_TIMEOUT, allow_finalization=expired)).wait(
+                _CLEANUP_TIMEOUT + (extra or 0)
+            )
         except Exception as error:
             cleanup_error("stop", error)
             return False
@@ -302,28 +331,35 @@ def _evaluate(task, agent, config, output_dir, panel, key, cancelled, record_res
         try:
             worker = start_stage(
                 lambda: agent.run(
-                    goal=task.goal, runtime=runtime, instance=task_instance, output_dir=agent_dir
+                    goal=task.goal, runtime=runtime, instance=task_instance, output_dir=agent_dir,
+                    timeout=config.agent_timeout, finalize_timeout=config.agent_finalize_timeout,
                 ),
             )
-            result["agent_result"] = worker.wait(config.agent_timeout, cancelled)
+            result["agent_result"] = worker.wait(
+                config.agent_timeout, cancelled, finalization=agent.finalization,
+            )
         except BaseException as error:
             reason = stop_reason(error)
             result["agent_stop_reason"] = reason.value
             if not reason.should_verify:
                 raise
             prior_errors = len(result["errors"])
-            if not stop_agent():
+            if not stop_agent(expired=isinstance(error, StageTimeout)):
                 result["errors"].insert(prior_errors, _error_record(stage, error))
                 return result
             if isinstance(error, StageTimeout) and worker.done.wait(_CLEANUP_TIMEOUT):
                 if cancelled.is_set():
                     result["agent_stop_reason"] = AgentStopReason.CANCELLED.value
                     raise InterruptedError("Evaluation cancelled")
-                cause = worker.error
-                if isinstance(cause, AgentError) and cause.type == ErrorType.PROVIDER_TRANSIENT:
+                try:
+                    result["agent_result"] = _recover_submission(worker, agent)
+                except Exception as cause:
                     result["agent_stop_reason"] = AgentStopReason.ERROR.value
                     raise cause from error
-            result["errors"].append(_error_record(stage, error))
+            if result["agent_result"] is not None:
+                result["agent_stop_reason"] = AgentStopReason.COMPLETED.value
+            else:
+                result["errors"].append(_error_record(stage, error))
         else:
             result["agent_stop_reason"] = AgentStopReason.COMPLETED.value
         if cancelled.is_set():

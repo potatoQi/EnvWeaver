@@ -124,7 +124,10 @@ class CliAgent(Agent):
         try:
             return retry(
                 request, replay=action in {"poll", "read", "stop"},
-                cancelled=None if action == "stop" or self._cancelled.is_set() else self._cancelled,
+                cancelled=None if (
+                    action == "stop" or self._cancelled.is_set()
+                    or (action == "read" and self._native and self._native.finalizing)
+                ) else self._cancelled,
             )
         except TRANSPORT_ERRORS as error:
             raise AgentError(
@@ -427,13 +430,20 @@ class CliAgent(Agent):
             code, _ = self._execute(command, stdin_path=stdin_path)
         finally:
             original_error = sys.exception()
-            try:
-                self._native.finalizing = True
-                self._finalize_native()
-            except Exception as error:
-                if original_error is None:
-                    raise
-                original_error.add_note(f"Final trajectory capture failed: {error}")
+            self._native.finalizing = True
+            failure = None
+            for collect in (self._collect_final_result, self._finalize_native):
+                try:
+                    collect()
+                except Exception as error:
+                    if failure is not None:
+                        failure.add_note(f"Final trajectory capture failed: {error}")
+                    elif original_error is None or isinstance(original_error, InterruptedError):
+                        failure = error
+                    else:
+                        original_error.add_note(f"Final Agent capture failed: {error}")
+            if failure is not None:
+                raise failure
         self._finish()
         if self._run_error is not None and code >= 0:
             raise self._run_error
@@ -445,6 +455,9 @@ class CliAgent(Agent):
                 f"{self.executable} exited without a completed response; see Agent logs",
             )
         return self._output.result
+
+    def _collect_final_result(self):
+        """Collect an independent terminal receipt, including after a confirmed stop."""
 
     def _finalize_native(self):
         self._poll_native()

@@ -136,7 +136,10 @@ def main(action, directory, payload):
         if not path.is_file():
             return {"data": None}
         # Native trajectories are snapshots; callers tolerate a partially written JSON.
-        return {"data": base64.b64encode(path.read_bytes()).decode()}
+        return {
+            "data": base64.b64encode(path.read_bytes()).decode(),
+            "read_ns": time.monotonic_ns(),
+        }
     raise ValueError(f"Unknown operation: {action}")
 
 

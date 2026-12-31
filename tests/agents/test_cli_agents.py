@@ -193,6 +193,7 @@ def test_image_input_uploaded_before_codex_invocation(tmp_path, sandbox):
 
 @pytest.mark.parametrize("status,reason", [
     ("Submitted", None), ("LimitsExceeded", "other_limit"),
+    ("RepeatedFormatError", "other_limit"),
     ("TimeExceeded", "timeout"), ("ContextWindowExceededError", "context_limit"),
     ("AuthenticationError", "error"),
 ])
@@ -244,6 +245,7 @@ path.write_text(json.dumps({'info':{'exit_status':os.environ['EXIT_STATUS'],'sub
         else:
             result = run()
         assert result["output"] == [{"type": "text", "text": "fixed"}]
+        assert result["metadata"]["native_info"]["exit_status"] == status
         events = [
             json.loads(line) for line in (directory / "logs/events.jsonl").read_text().splitlines()
         ]

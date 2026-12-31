@@ -22,11 +22,13 @@ OpenClawAgent 安装时使用 Node 24.16+（24.x）或 26.1+，缺失时在 glib
 
 ClaudeCodeAgent 在任务沙箱内默认使用 `bypassPermissions`。调用者通过 `extra_args` 指定权限模式、工具授权规则或 `--settings` 时，由 CLI 按传入配置执行。显式配置 Anthropic Messages 地址时，沙箱内的 HTTP 转发器向该地址转发并记录请求和响应。仅用 API Key 且未发现其他路由配置时，转发到官方 API。没有显式地址且存在 CLI settings 或托管配置等不确定来源时，由 CLI 自行选路，启动器在 stderr 中说明采集已跳过。CLI 事件提供会话、工具结果和压缩边界；子会话通过 ATIF 子轨迹引用关联。未明确匹配的请求保存在 `extra.model_calls`，缺失的步骤上下文标记为不完整。使用 Bedrock、Vertex 或 Foundry 原生传输时仅导出 CLI 可见事件。CLI 事件或模型请求记录变化时更新 ATIF，结束或中断时再做最终归档。
 
-Terminus2Agent 同样通过 CliAgent 在任务沙箱运行，复用依赖安装、进程监督、日志读取和停止接口。适配器固定使用官方 Harbor 0.25.0 的 Terminus 2；Harbor 没有接管已有沙箱的独立 Terminus CLI，因此由 `agents/adapters/terminus/runner.py` 提供沙箱内启动入口。启动入口桥接本地命令、技能目录检查和 tmux 会话，记录官方轨迹及类型化异常。推理循环、响应解析、模型请求重试和总结生成使用 Harbor 原实现；上下文恢复补丁见下文。未预装依赖时通过 uv 安装独立 Python 3.12 和 Harbor，不要求当前机器安装 Harbor。原生参数通过 options 传入，认证变量只进入沙箱进程。
+Terminus2Agent 同样通过 CliAgent 在任务沙箱运行，复用依赖安装、进程监督、日志读取和停止接口。适配器固定使用官方 Harbor 0.25.0 的 Terminus 2；Harbor 没有接管已有沙箱的独立 Terminus CLI，因此由 `agents/adapters/terminus/runner.py` 提供沙箱内启动入口。启动入口桥接本地命令、技能目录检查和 tmux 会话，记录官方轨迹及类型化异常。推理循环、响应解析、模型请求重试和总结生成使用 Harbor 原实现；可选的重试次数调整与上下文恢复见下文。未预装依赖时通过 uv 安装独立 Python 3.12 和 Harbor，不要求当前机器安装 Harbor。原生参数通过 options 传入，认证变量只进入沙箱进程。
 
 ClawEvalAgent 将做题模型名映射到 Claw-Eval 的 `model_id`，将 `top_p`、`top_k` 写入请求正文。默认推理强度沿用榜单示例，提示词、多媒体处理和历史压缩窗口沿用 Claw-Eval 原生默认值。适配器不会查询模型服务的上下文上限。沙箱从任务工作目录读取 `task.yaml`，调用原生 `run_task()`。适配器检查官方提交 `5680b8b` 的 Python 源文件指纹，缺失时按归档校验值安装。每次尝试在做题主机上将工具镜像标签解析为镜像 ID，再用该 ID 启动独立容器。缺少镜像时，准备阶段报告配置错误并给出固定官方提交的构建命令。工具服务在本次做题容器的网络命名空间监听动态回环端口，两个容器的文件系统独立。运行前按官方规则注入 `sandbox_files`（省略时使用 `environment.fixtures`）。评分器需要文件或命令结果时，可通过任务实例在其内部读取 `/tmp/envweaver-claw-tools.url` 并访问工具服务、提取快照。业务工具仍使用任务配置的端点。辅助容器登记到 Eval 本次尝试的资源清单，随评分完成、执行错误或取消统一回收。适配器保存原生 JSONL，将做题模型的实际请求正文、回复、思考、工具调用和对应结果写入 ATIF。声明需要模拟用户的任务在准备阶段报配置错误。原程序达到步数或时限时仍交给 Eval 验证已有结果。
 
-Terminus 的版本补丁放在 `agents/adapters/terminus/monkey_patches/v0_25_0/`。准备与运行时核对实际 Harbor 版本，只为 0.25.0 安装进程内补丁；未知版本明确报错，不套用旧补丁，不修改安装包文件。该补丁修复短摘要及终端画面回退未替换旧历史的问题：恢复请求保留第一条原始任务说明，用回退提示重建会话，并清除旧响应链引用；完整总结成功时保留官方生成的交接历史。恢复请求仍失败时，将官方吞掉的原异常传到适配器，沿用现有错误映射和 Eval 处理规则，不增加错误码或连续失败计数。上下文超限仍允许验证已有成果。补丁只在单次官方 query 边界观察主会话与完整总结结果，调用结束或取消后恢复临时包装。
+Terminus 的版本补丁放在 `agents/adapters/terminus/monkey_patches/v0_25_0/`。准备与运行时核对实际 Harbor 版本，只为 0.25.0 安装进程内补丁；未知版本明确报错，不套用旧补丁，不修改安装包文件。显式设置 `terminus_max_retries` 或 `harbor_llm_max_retries` 时，先用 Tenacity 的 `retry_with` 分别调整 `Terminus2._query_llm` 或 `LiteLLM.call` 的停止条件。尝试次数为重试次数加一，保留各层原生的异常筛选、退避和异常传播。未指定的层沿用原配置。底层客户端参数仍由 `options.llm_call_kwargs` 传递。每个沙箱进程只运行一个 Agent。
+
+上下文恢复包装在查询重试循环之外，修复短摘要及终端画面回退未替换旧历史的问题：恢复请求保留第一条原始任务说明，用回退提示重建会话，并清除旧响应链引用；完整总结成功时保留官方生成的交接历史。恢复请求仍失败时，将官方吞掉的原异常传到适配器，沿用现有错误映射和 Eval 处理规则，不增加错误码或连续失败计数。上下文超限仍允许验证已有成果。补丁只在单次官方 query 边界观察主会话与完整总结结果，调用结束或取消后恢复临时包装。
 
 Terminus 收到公共监督器的停止信号后取消原生异步执行，并中断其 tmux 前台命令，保留后台题目服务。无法停止前台命令时不报告正常退出，由公共停止时限记录清理失败并关闭沙箱。原生轨迹通过原子快照持续归档；步数耗尽转为 STEP_LIMIT，其他异常按原生异常类型及继承关系分类，不在公共层匹配错误文案。
 
@@ -36,6 +38,8 @@ Agent 基类统一保存传入的全部构造配置，包括 name、model、vers
 
 CliAgent 适配器在构造时接收 model、env、extra_args 等配置；EvalConfig 只管理评测执行。env 覆盖沙箱进程的同名变量，不隐式转发当前机器的环境变量。extra_args 按参数列表传给原生 CLI，复杂配置交给各 Agent 的原生配置文件解析；配置文件必须在任务沙箱内，EnvWeaver 不自动上传这些路径。
 
+MiniSweAgent 的 `session_id_headers` 默认关闭。启用时，适配器将本次尝试的 ATIF 会话 ID 传给沙箱内的 Mini 启动器。启动器使用 Mini 的命令行解析器选择默认配置或显式指定的配置，检查合并后的 `model.model_kwargs.headers` 和 `extra_headers`，再通过 Mini 原生配置追加会话头。同名请求头按大小写不敏感匹配，冲突时在请求模型前报告配置错误。会话 ID 取自本次准备的独立目录名，整题重试会重新准备。运行时生成的值不写入 Agent 构造配置。
+
 prepare 和 run 共用产物目录，支持本地路径和 SSH 地址；prepare 初始化结果快照，run 持续更新。内置适配统一将回复写入结果快照的 output。快照使用同目录临时文件写入后原子替换；未知用量保留为未知，不用零代替。输入图片和原生事件中识别出的图片附件保存到 files；原生事件与附件通过 artifact 事件关联。内置 CLI 的 env 不写入快照，mini 原生轨迹的 config 不存档。结构化记录共用文本脱敏逻辑，图片 Data URL 和带图片 MIME 类型的 Base64 数据保留原字节，避免短凭据误匹配图片编码。任意工具输出仍可能包含敏感内容，适配代码不承诺对所有原始事件进行脱敏。
 
 Agent 和 Eval 的 SSH 产物目录通过公共文件地址解析与 SSH 传输操作。Agent 在本地缓存写入，日志、轨迹、附件或结果更新后同步变化的文件；先发布附件、日志和子轨迹，再发布主 ATIF 文件，最后原子替换结果快照。失败和中断仍同步已有产物；同步失败时异常附带保留的本地缓存路径。正常缓存随持有对象释放。传给自定义 Agent 的 `output.directory` 始终是可直接操作的本地工作目录；直接写入的其他文件在下一次结果更新或准备结束时同步。执行器接受 goal 中的 SSH 图片地址，通过 local_source 读取并保存到 files 后，将本地副本路径交给 Agent.run，不修改调用者的 goal。
@@ -44,13 +48,13 @@ Eval 在分配沙箱前独占创建输出目录，每道题分别发布结果，
 
 run 正常返回后运行 Verifier。Agent 阶段外层时限到期，或适配代码抛出 AgentError，以 ErrorType 表示达到上下文、步数、费用等限制时，Eval 将问题追加到 errors，等待 stop 成功后仍运行 Verifier。SSH 操作超时、认证或环境故障、用户取消不属于执行限制，跳过验证；Setup 总超时不验证，也不自动重试；不与连接或传输超时混为一类。无法确认 Agent 停止时向 errors 追加 stage=cleanup 的记录并关闭沙箱，不与仍在执行的 Agent 并发验证。errors 按发生顺序保存本次尝试的所有评测问题，无问题时为 []；验证也失败时追加验证错误，保留此前的限制记录。重试检查全部记录，只有存在问题且每条记录均允许重试时才重试；任一记录表示取消时，保留未完成状态，所有错误记录仅包含 stage、type、message：type 是 ErrorType 的字符串值，message 保存具体说明，清理操作名称也写入 message。清理错误的 stage 为 cleanup，仍阻止自动整题重试，但不影响已取得分数的有效性。run 未返回时从快照恢复已有产物；读取失败不妨碍关闭沙箱，也不覆盖执行记录。每次尝试使用 000001 等独立子目录，其中 agent/result.json 保存 Agent 快照，result.json 保存该次评测结果；顶层 results.json 保存结果列表。执行异常与验证零分分别记录。
 
-Setup 和 Agent Run 在线程中执行并受阶段时限控制；超时后显式请求停止，而不是把线程等待超时当成进程终止。CliAgent 适配器在沙箱内使用独立监督进程启动 CLI，持续回传日志。命令退出时记录日志末尾位置，读取至该位置后结束，不等待后台服务停止输出。监督器读取启动请求或启动 CLI 失败时也写入终止状态，避免调用方持续等待，并删除包含环境变量的请求文件；原子写入失败时也删除未发布的临时文件。正常退出不发送停止请求；中断时监督器仅向启动的 CLI 进程发送 SIGTERM，由 CLI 处理自身退出，不扫描或杀掉整个进程树。已启动的后台命令与服务保留在 Instance 中，验收后由 Runtime.close 统一回收；不承诺 CLI 自身不会清理工具或服务。stop 的等待上限为 30 秒；无法停止时记录清理错误并继续关闭沙箱。自定义适配必须实现协作停止；Python 无法强制杀死任意线程。
+Setup 和 Agent Run 在线程中执行并受阶段时限控制；超时后显式请求停止，而不是把线程等待超时当成进程终止。CliAgent 适配器在沙箱内使用独立监督进程启动 CLI，持续回传日志。命令退出时记录日志末尾位置，读取至该位置后结束，不等待后台服务停止输出。监督器读取启动请求或启动 CLI 失败时也写入终止状态，避免调用方持续等待，并删除包含环境变量的请求文件；原子写入失败时也删除未发布的临时文件。正常退出不发送停止请求；中断时监督器仅向启动的 CLI 进程发送 SIGTERM，由 CLI 处理自身退出，不扫描或杀掉整个进程树。已启动的后台命令与服务保留在 Instance 中，验收后由 Runtime.close 统一回收；不承诺 CLI 自身不会清理工具或服务。Eval 调用 stop 的等待上限为 60 秒；无法停止时记录清理错误并继续关闭沙箱。自定义适配必须实现协作停止；Python 无法强制杀死任意线程。
 
 Eval 为每次尝试单独登记做题实例、验证实例和 Agent 通过传入的 runtime.start() 启动的辅助实例。提前关闭成功的实例从清单移除；connect() 接入的外部实例由原调用方管理。
 
-Eval 在 Runtime 后端返回实例后、上传 context 和执行 setup 前登记实例，初始化过程中超时也会关闭它。启动超时后才返回的实例由资源管理器关闭，不会再进入 Agent 准备阶段。清理时最多等待 Setup 线程退出 30 秒，确保通常的延迟启动在 eval 返回前完成回收；超出等待上限时向 errors 追加 stage=cleanup 的记录。若底层 start 永不返回且未提供实例句柄，Eval 无法立即定位该资源；清理依赖后端自己的启动超时与失败回收。Verify 不另设总时限，verify_timeout 只覆盖 Verifier 副本中的程序运行时限，不限制材料复制。批次中断会停止提交任务，并请求取消正在运行的评测。
+Eval 在 Runtime 后端返回实例后、上传 context 和执行 setup 前登记实例，初始化过程中超时也会关闭它。启动超时后才返回的实例由资源管理器关闭，不会再进入 Agent 准备阶段。清理时最多等待 Setup 线程退出 60 秒，确保通常的延迟启动在 eval 返回前完成回收；超出等待上限时向 errors 追加 stage=cleanup 的记录。若底层 start 永不返回且未提供实例句柄，Eval 无法立即定位该资源；清理依赖后端自己的启动超时与失败回收。Verify 不另设总时限，verify_timeout 只覆盖 Verifier 副本中的程序运行时限，不限制材料复制。批次中断会停止提交任务，并请求取消正在运行的评测。
 
-所有 Agent 退出原因集中定义为字符串枚举 AgentStopReason，包括正常结束、执行限制、用户取消和执行异常；should_verify 统一决定是否进入验证。Eval 结果的 agent_stop_reason 保存其字符串值，未进入 Agent Run 时为 null；后续验证或清理失败不覆盖 Agent 的退出原因。AgentError 统一携带 ErrorType；is_limit 标明执行限制，stop_reason 将其映射为 AgentStopReason，正常完成直接返回。新增公共原因时扩展枚举及适配映射，Eval 无需逐项增加判断。已确认达到限制但无法细分时使用 OTHER_LIMIT，并在 message 和原生轨迹中保留具体原因；mini 的 LimitsExceeded 不猜测为步数或费用之一。未知错误不能归入 OTHER_LIMIT。
+所有 Agent 退出原因集中定义为字符串枚举 AgentStopReason，包括正常结束、执行限制、用户取消和执行异常；should_verify 统一决定是否进入验证。Eval 结果的 agent_stop_reason 保存其字符串值，未进入 Agent Run 时为 null；后续验证或清理失败不覆盖 Agent 的退出原因。AgentError 统一携带 ErrorType；is_limit 标明执行限制，stop_reason 将其映射为 AgentStopReason，正常完成直接返回。新增公共原因时扩展枚举及适配映射，Eval 无需逐项增加判断。已确认达到限制但无法细分时使用 OTHER_LIMIT，并在 message 和原生轨迹中保留具体原因；mini 的 LimitsExceeded 不猜测为步数或费用之一。mini 的 RepeatedFormatError 表示连续格式错误达到上限，与 Claude Code 的结构化输出重试耗尽一样，映射为 OTHER_LIMIT。未知错误不能归入 OTHER_LIMIT。
 
 各 Agent 适配代码负责解释自己的原生字段、错误码和错误文字，输出携带 ErrorType 的 AgentError，主动中断可抛出 InterruptedError。Codex 在 codex.py 解码 error/turn.failed，包括消息中的 JSON 错误码和 CLI 的 HTTP 状态格式；Pi 在 pi.py 读取 stopReason、errorMessage 及其中的提供方错误码，HTTP 400 缺少标准错误码时识别消息中的上下文超限，认证和临时故障状态优先；mini 在 mini_swe.py 优先映射 info.exit_status 的异常类型，仅对 LiteLLM 的 BadRequestError 中已确认的模糊情况读取 exit 事件的 extra.exception_str。Claw 从 OpenAI 兼容服务的异常读取错误码，也识别 HTTP 400 中明确说明输入过长的消息。多模态调用包装过异常时读取原始原因。结构化类型优先；无法识别的原生故障归为 UNKNOWN，不扫描工具输出或普通回复。自动恢复后以最终状态为准。公共 CLI 层只管理进程、日志与完成状态，evaluation/failure.py 仅依据统一异常和执行阶段决定处理策略，不解释原生错误文字。
 
@@ -70,7 +74,7 @@ SSH Task 重新加载时会换临时解包目录，输入指纹使用材料内�
 
 Docker 后端在容器启动后、第一次 Python 操作前检查解释器；缺少默认 python3 时，通过容器内的 apt-get、apk、dnf 或 yum 安装 Python 和 CA 证书。安装需要软件源访问和容器内 root 或免密 sudo 权限，总时限由 config.python_install_timeout 指定，默认 300 秒；失败时关闭本次容器。已有解释器不升级，自定义路径缺失时报错。此步骤属于 Eval 的 Setup 阶段，先于 context 上传、task.setup 和 Agent.prepare；不构建或替换任务镜像。
 
-prepare 使用 Runtime.exec 执行安装。未指定 version 且已有 CLI 可用时直接复用；缺少 CLI 时自动安装，指定 version 时安装对应版本。需要安装 Codex/Pi 时检查 Node.js 22.19+ 和 npm：glibc Linux x64/arm64 下载官方 Node 22 发行包并校验 SHA-256，放入本次 Agent 临时目录；musl Linux 使用 apk，需要 root 或免密 sudo。CLI 使用 npm --prefix 安装到独立目录。mini 缺少 pip 时通过官方 get-pip.py 安装到独立目录，CLI 及依赖也通过 pip --target 保存，不修改系统 Python 包。PATH/PYTHONPATH 只作用于本次 Agent 进程。依赖下载、安装与 CLI 共用进程监督、停止和 prepare.log 日志；权限、网络或平台不满足时准备失败。
+prepare 使用 Runtime.exec 执行安装。未指定 version 且已有 CLI 可用时直接复用；缺少 CLI 时自动安装，指定 version 时安装对应版本。需要安装 Codex/Pi 时检查 Node.js 22.19+ 和 npm：glibc Linux x64/arm64 下载官方 Node 22 发行包并校验 SHA-256，放入本次 Agent 临时目录；musl Linux 使用 apk，需要 root 或免密 sudo。CLI 使用 npm --prefix 安装到独立目录。依赖 pip 的适配器优先使用沙箱现有的 pip。缺少时按沙箱 Python 版本选择预先固定 URL 和 SHA-256 的 PyPI wheel，通过准备阶段的下载服务获取。沙箱复核摘要后将纯 Python wheel 解压到临时目录，原子发布到本次 Agent 的私有目录，再通过 python -m pip --version 验证。CLI 及依赖通过 pip --target 保存，不修改系统 Python 包。PATH/PYTHONPATH 只作用于本次 Agent 进程。依赖下载、安装与 CLI 共用进程监督、停止和 prepare.log 日志；权限、网络或平台不满足时准备失败。
 
 Node 归档逐项检查并解压，只接受普通文件、目录和位于安装目录内的链接；符号链接相对于自身父目录解析，硬链接相对于归档根目录解析。检查基于已解压的文件系统，拒绝通过先前链接绕出目录，并移除特殊权限位；不依赖各版本 Python 对相对链接不同的过滤行为。
 
@@ -113,7 +117,7 @@ Task Pool 的 root 支持本地目录和 SSH 地址，与沙箱所在服务器�
 
 Task 格式版本保持 1，只有用户明确要求时才修改。包版本保持 0.0.1。
 
-TaskPool.save 写入 task.json 时，对做题环境和验证环境均清理内置后端的 EnvWeaver 操作配置：Docker 去掉 startup_timeout，保留镜像内的 python 路径；QEMU 去掉 save_mode、disk_dir、remote_python、binary、image_binary、startup_timeout、shutdown_timeout。Runtime.save 返回的完整配置和环境记录不变；自定义后端配置原样保留。下游使用 EnvWeaver 启动 QEMU 时自行补充 disk_dir，必要时指定工具路径。
+TaskPool.save 写入 task.json 时，对做题环境和验证环境均清理内置后端的 EnvWeaver 操作配置：Docker 去掉 startup_timeout、cpu_policy，保留镜像内的 python 路径；QEMU 去掉 save_mode、disk_dir、remote_python、binary、image_binary、startup_timeout、shutdown_timeout。Runtime.save 返回的完整配置和环境记录不变；自定义后端配置原样保留。下游使用 EnvWeaver 启动 QEMU 时自行补充 disk_dir，必要时指定工具路径。
 
 RuntimeRef.connection 保存 SSH 用户名、Python 路径或 VNC 密码环境变量名。QEMU 支持 ssh.user、ssh.python；Docker 支持 vnc.password_env（变量名）。create 校验这些字段；Runtime.start 统一递归合并本次连接配置，再传给后端；后端不重复合并。同名字段以本次传入的为准，不修改原引用。save 保留实际使用的 ssh.user、ssh.python 或 vnc.password_env，不保存服务器地址、端口、密码或私钥路径。自定义后端在 create/save 中约定哪些连接设置可以保存。Task 只保存两个 RuntimeRef，不再单独保存连接配置。
 
@@ -128,6 +132,16 @@ RuntimeRef.connection 保存 SSH 用户名、Python 路径或 VNC 密码环境�
 `create` 检查目标服务器上的现有镜像或磁盘，返回 RuntimeRef，不启动环境或构建镜像。Docker 引用固定为镜像 ID；QEMU 引用使用绝对磁盘路径。`start` 接收 RuntimeRef 并启动实例，`save` 保存实例并返回 RuntimeRef。
 
 启动位置只由 Runtime.host 决定；RuntimeRef 不保存服务器地址。重新使用已保存的环境时，需指定存有镜像或磁盘的服务器。Docker 连接不读取 `DOCKER_HOST` / `DOCKER_CONTEXT`，未指定服务器时使用本地 `default` context。
+
+## 命令超时
+
+Docker、QEMU 和 Stirrup 的 `code_exec` 共用沙箱内的标准库脚本 `runtime/_command.py`。
+单条命令超时后，终止和等待直接子进程共用 3 秒清理预算。超时结果不含命令输出，
+不再等待其他进程关闭输出管道。清理异常附在超时消息中。Runtime 抛出 `TimeoutError`，
+Stirrup 将超时作为工具结果返回模型。命令正常结束时不清理后台进程。
+
+POSIX 命令在独立会话中启动。超时先终止初始进程组，Linux 还通过 `/proc` 查找同一会话的其他进程组。
+主动新建会话的服务由实例管理。Windows 使用 `taskkill /T /F`。单条命令的清理不改变 Agent 停止及验收时的服务保留规则。
 
 ## 通信恢复
 
@@ -161,6 +175,10 @@ QEMU 实例的 SSH 转发端口只保存在 `Instance.data["ssh"]["port"]`；启
 `Runtime.ssh` 仅配置沙箱服务器连接；`connection.ssh` 配置虚拟机连接。两者支持 `config_file`、`known_hosts_file`、`identity_file` 和 `host_key_alias`，不填时使用 OpenSSH 配置。文件路径按调用时的当前目录解析，不修改用户的 SSH 配置，也不自动信任未知主机。实验密钥、SSH Agent 和共享连接策略写在专用配置文件中。
 
 Instance 和连接记录保存服务器的 `host_ssh` 及虚拟机的 `ssh` 配置，只记录文件路径，不复制私钥内容；重新连接时，Runtime 未传 ssh 或传 None 则沿用记录的 host_ssh，显式传 {} 则使用系统默认配置，非空字典递归合并记录中的配置。本次配置不改写连接记录；虚拟机的 connection.ssh 保持独立。QEMU 跳板使用服务器配置，登录虚拟机使用虚拟机配置。Docker 的 SSH 选项通过单次命令的临时包装程序传递，不修改进程全局 PATH，结束后删除包装程序。
+
+Docker 默认只应用算力配额。`cpu_policy="pinned"` 在启动服务器上用进程锁串行化选核和 `docker run`，本地与 SSH 调用共用该服务器的 `/tmp/envweaver-docker-cpu.lock`。锁覆盖读取运行中容器的 CPU 绑定和创建容器，Python 安装、任务准备及执行都在锁外。服务器上的辅助进程只用 Python 标准库，管道关闭后释放锁。独立的临时目录命名空间不共享锁。未固定 CPU 的进程仍由系统自由调度。
+
+按启动进程允许使用的逻辑 CPU、物理核心及 NUMA 节点选核，优先低占用、不同物理核心和同节点。占用量按 Docker 当前运行的容器绑定次数计算，不采样瞬时负载。容器退出即从下次查询中消失。启动时先核对 Docker 的 CpusetCpus，再检查容器内进程的实际亲和性。两者任一与选核结果不符时，按启动失败清理容器。Runtime.save 保留策略，自动选择的编号仅传给本次容器，重新启动时重新分配。手动配置的 Docker args 保持原样。
 
 Docker start 不允许挂载；connect 允许连接带挂载的容器，但不能保存。Docker 操作统一读取 Instance 中的 Python 和 SSH 配置；connect 不构造用于保存镜像的 RuntimeRef。
 
@@ -257,7 +275,7 @@ uv run pytest tests/agents/test_model_integration.py
 
 Terminus 2 在准备阶段先检查 tmux。APT 环境缺少 tmux 时显式更新索引并安装，使用沙箱原有软件源，安装输出写入 prepare.log，失败直接报错。该操作受 Eval 的 Setup 总时限和取消机制控制，不进入 Harbor 的短时安装失败后源码编译回退。其他包管理器仍由 Harbor 准备。此 APT 安装暂不接入 DownloadCache。
 
-DownloadCache 在当前机器保存原始下载文件，以来源地址和 SHA-256/SHA-512 校验值区分内容。命中时重新检查文件完整性；同一文件用进程锁合并并发下载，临时文件通过校验后原子发布。交付文件使用独立副本，不允许任务修改缓存。缓存超出容量时清理未被使用的旧文件；代理和软件源由调用者配置。
+DownloadCache 在当前机器保存原始下载文件，以来源地址和 SHA-256/SHA-512 校验值区分内容。命中时重新检查文件完整性；同一文件用进程锁合并并发下载，临时文件通过校验后原子发布。网络中断与摘要不符共用最多三次下载机会。传输中断可断点续传，摘要不符时丢弃已收内容，从头下载。沙箱直接下载 pip 时也最多尝试三次，下载服务已返回的失败不会在沙箱叠加重试。交付文件使用独立副本，不允许任务修改缓存。缓存超出容量时清理未被使用的旧文件；代理和软件源由调用者配置。
 
 内置 CLI 的准备阶段通过独立文件请求目录传递带校验值的下载请求。pip 先加载原生 install 命令，再替换 Downloader 的下载步骤，保留原解析器和模块初始化顺序；npm 仍使用原解析器和安装器，只替换 pacote 的完整性标识 tarball 下载；Node 发行包使用官方校验表。缺少校验值时不接入公共缓存。不复用依赖解析结果、虚拟环境或任务产生的文件。mini-swe-agent 和 Terminus 2 的私有 pip 安装使用 --no-compile，不提前编译全部依赖的字节码；保留完整源码，由 Python 导入时按需处理。准备结束或失败时删除请求目录和辅助入口；run 不接入下载服务，也不从沙箱回收任何文件写入公共缓存。验证程序的依赖由任务适配代码在验证阶段显式准备，不提前提供给做题 Agent。
 
@@ -312,9 +330,25 @@ RuntimeRef.name 保存环境名称，不填时使用 image；Runtime.create 接�
 
 远程 Pool 在管理服务进程内复用 SSH 连接并压缩传输，不修改用户 SSH 配置。远程执行代码按内容哈希缓存在服务器临时目录，每次执行前核对哈希；缓存缺失或损坏时重新部署，缓存不可写时直接执行，不缓存 Pool 数据。远程索引刷新先比对整棵目录树的摘要，未变化时只返回比对结果和 Pool 注释；变化时再传输已知记录指纹，获取新增或变化记录。每次仍遍历文件属性，不使用过期时间跳过变更检测。远程文件预览在同一次调用中校验路径并读取原始字节。扫描期间释放内存索引锁，应用结果前核对索引版本和注释版本，并发编辑发生时重新扫描，避免覆盖新修改。不同 Pool 的扫描分别串行，文件预览不等待扫描完成。切换目录时清空旧列表并显示加载状态；Task 分组加载期间暂缓后台刷新，避免持续入池时反复中止展开请求。
 
+## Agent 完成与收尾
+
+有独立终态凭据的适配器通过每次尝试独立的 `Finalization` 通知执行器切换时限。Eval 只在取得并发名额后计时。收到终态后保存提交和轨迹，仍在同一个 Agent 线程中完成，使用独立的收尾时限。执行时限到达时仍先请求停止，停止确认受清理时限限制。确认停止后，若原生提交按时完成、文件全部保存且没有其他执行错误，可以恢复为正常完成。用户取消始终优先，停止失败不验证。
+
+Stirrup 先在临时目录复制文件，原生工具报告成功后发布提交目录，再原子替换 `outcome.json`。该文件是读取提交的唯一凭据。只读取文件清单对应的副本，完成全部传输后才发布 `submitted_files`。宿主机收到凭据的时间减去沙箱从提交到读取凭据的间隔，得到本机时间线上的提交时间上界。两个沙箱时间戳使用同一单调时钟，不要求两台机器时钟同步。无法确认按时的文件保存在 `late_submission_files`，不参与正式提交。交付文件提取优先于最终轨迹导出。
+
 ## ATIF 轨迹
 
-Stirrup 在做题沙箱中运行原生 Agent 循环。EnvWeaver 保留任务工作目录，采集 LiteLLM 请求和回答，按请求 ID 和工具调用记录结果。若同一回复含重复的工具调用 ID，Stirrup 以 configuration 结束；ATIF 保留原始回复，并为冲突调用分配轨迹内 ID。框架插入的提示记录为 system 步骤，压缩请求带有触发原因，同次生成的重试关联首次请求。启用交付目录后，finish 校验文件位于该目录内，将原件保存到 Agent 产物，metadata.submitted_files 将提交路径映射到保存路径。主动放弃会结束做题并记录 metadata.abandoned，仍由 Verifier 评分。Stirrup 和 mini-swe-agent 共用 ATIF 转换器，每次评测尝试各有独立的轨迹 ID。
+Stirrup 按请求 ID 和工具调用位置增量转换已脱敏的 JSONL 记录，保留最近一次请求用于识别消息前缀。文件替换或截断后重建状态。未换行的记录可能被改写，下一次更新时从本地已脱敏快照重建。每次发布仍校验完整 ATIF。转换失败保留上次有效轨迹并记录 `metadata.trajectory_export_error`，下一次成功后清除。MiniSwe 仍结合原生消息全量匹配历史工具结果。
+
+Stirrup 的 `view_image` 在构造图片内容时保留 Pillow 的像素限制。超过限制或图片格式校验失败时，工具将简短的错误信息返回给模型，不回传文件内容。模型可以重新生成较小的图片并继续做题。
+
+Stirrup 在普通做题请求抛出 `OutputTokenLimitError` 后，按每次做题尝试的 `max_truncation_recoveries` 预算发送纠错请求。原生循环只计入成功返回的步骤，适配层为每次进入恢复的截断扣掉一轮，同时跟踪剩余轮数，防止上下文回退后超出预算。临时提示只进入当次请求，替换已过期的轮数提醒。总结调用不消耗纠错次数，也不触发纠错。
+
+截断回复保留原始响应和用量，标为 `response_incomplete=true`。ATIF 将纠错提示记录为 `truncation_recovery` 系统步骤。纠错请求通过 `recovery_of` 指向截断请求的调用 ID，`recovery_attempt` 从 1 开始按本次做题累计。网络重试仍使用 `retry_of` 关联同一轮的第一次请求。
+
+Stirrup 在做题沙箱中运行原生 Agent 循环。显式设置 `stirrup_max_retries` 时，沙箱启动器通过 Tenacity 的 `retry_with` 将 `LiteLLMClient.generate` 的尝试上限设为重试次数加一，仅绑定到当前客户端。正常生成和上下文总结各自使用该上限，保留原生异常筛选、退避和异常传播。轨迹采集包在重试循环外，同一次生成中的后续请求通过 `retry_of` 关联首次请求。未设置时使用原生方法。显式设置但原生方法不支持调整时，在请求模型前报告配置错误。底层请求重试由 `client_kwargs` 配置，整题重试由 `EvalConfig` 配置。
+
+EnvWeaver 保留任务工作目录，采集 LiteLLM 请求和回答，按请求 ID 和工具调用记录结果。若同一回复含重复的工具调用 ID，Stirrup 以 configuration 结束；ATIF 保留原始回复，并为冲突调用分配轨迹内 ID。框架插入的提示记录为 system 步骤，压缩请求带有触发原因。启用交付目录后，finish 校验文件位于该目录内，将原件保存到 Agent 产物，metadata.submitted_files 将提交路径映射到保存路径。主动放弃会结束做题并记录 metadata.abandoned，仍由 Verifier 评分。Stirrup 和 mini-swe-agent 共用 ATIF 转换器，每次评测尝试各有独立的轨迹 ID。
 
 ATIF 固定为 Harbor v1.8，Schema 来源提交 `509b119db0d97b141dcd9c80f4f7ab861c47c2d6`，与 Task 格式版本和包版本独立。升级时同时更新 Schema、转换器和回归样本；不在运行时下载协议。Schema 保留上游许可证，补充检查步骤序号、媒体类型、工具结果及子轨迹关联。
 

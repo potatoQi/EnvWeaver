@@ -1,7 +1,10 @@
 import hashlib
 import io
 import subprocess
+import sys
 import tarfile
+import urllib.error
+import zipfile
 from unittest.mock import Mock
 
 import pytest
@@ -56,21 +59,22 @@ def test_node_download_verifies_checksum_and_paths(
     filename = "node-v22.19.0-linux-x64.tar.gz"
     checksum = "0" * 64 if bad_checksum else hashlib.sha256(content).hexdigest()
 
-    def download(url, target, expected_checksum=None):
+    def urlopen(url, timeout):
         if url.endswith("SHASUMS256.txt"):
-            target.write_text(f"{checksum}  {filename}\n")
-        else:
-            assert url.endswith(filename)
-            target.write_bytes(content)
+            return io.BytesIO(f"{checksum}  {filename}\n".encode())
+        assert url.endswith(filename)
+        return io.BytesIO(content)
 
+    monkeypatch.delenv("ENVWEAVER_DOWNLOAD_REQUESTS", raising=False)
+    monkeypatch.setattr(deps.time, "sleep", lambda delay: None)
     ready = iter([False, True])
     monkeypatch.setattr(deps, "node_ready", lambda: next(ready))
     monkeypatch.setattr(deps.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(deps, "download", download)
+    monkeypatch.setattr(deps.urllib.request, "urlopen", urlopen)
     root = tmp_path / "dependencies"
     root.mkdir()
     if bad_checksum or unsafe_path:
-        with pytest.raises(RuntimeError, match="checksum|archive path"):
+        with pytest.raises(ValueError if bad_checksum else RuntimeError, match="checksum|archive path"):
             deps.install_node(root)
         assert not (tmp_path / "escape").exists()
     else:
@@ -79,19 +83,75 @@ def test_node_download_verifies_checksum_and_paths(
         assert not (root / filename).exists()
 
 
-def test_missing_pip_installs_into_private_directory(tmp_path, monkeypatch):
-    commands = []
+@pytest.mark.parametrize("minor, version", [(8, "25.0.1"), (9, "26.0.1"), (10, "26.3.1"), (14, "26.3.1")])
+def test_pip_wheel_matches_sandbox_python(minor, version):
+    url, checksum = deps.pip_wheel((3, minor))
+    assert url.endswith(f"/pip-{version}-py3-none-any.whl")
+    assert checksum.startswith("sha256:") and len(bytes.fromhex(checksum[7:])) == 32
 
-    def run(command, **kwargs):
-        commands.append(command)
-        return subprocess.CompletedProcess(command, 1 if len(commands) == 1 else 0)
 
-    monkeypatch.setattr(deps.subprocess, "run", run)
-    monkeypatch.setattr(deps, "download", lambda url, target: target.write_text("installer"))
+def test_missing_pip_retries_timeout_and_silent_truncation(tmp_path, monkeypatch):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as wheel:
+        wheel.writestr("pip/__init__.py", "")
+        wheel.writestr("pip/__main__.py", "print('private pip')")
+    body = data.getvalue()
+    url = "https://example.org/pip.whl"
+    monkeypatch.setattr(deps, "PIP_WHEELS", [((3, 8), url, hashlib.sha256(body).hexdigest())])
+    monkeypatch.delenv("ENVWEAVER_DOWNLOAD_REQUESTS", raising=False)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "pip"))
+    monkeypatch.setattr(deps.time, "sleep", lambda delay: None)
+    fetch = Mock(side_effect=[TimeoutError(), io.BytesIO(body[:10]), io.BytesIO(body)])
+    monkeypatch.setattr(deps.urllib.request, "urlopen", fetch)
+    # Use a real interpreter without site-packages, even when pytest has pip installed.
+    run = subprocess.run
+
+    def isolated(command, **kwargs):
+        return run([sys.executable, "-S", *command[1:]], **kwargs)
+
+    monkeypatch.setattr(deps.subprocess, "run", isolated)
     deps.install_pip(tmp_path)
-    assert "--target" in commands[1]
-    assert commands[1][commands[1].index("--target") + 1] == str(tmp_path / "pip")
-    assert commands[-1][-3:] == ["-m", "pip", "--version"]
+    assert fetch.call_count == 3
+    assert list(tmp_path.iterdir()) == [tmp_path / "pip"]
+    assert (tmp_path / "pip/pip/__main__.py").is_file()
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_corrupt_pip_never_executed_or_published(tmp_path, monkeypatch, cached):
+    from envweaver.agents.adapters.sandbox import _download_client
+
+    run = Mock(return_value=subprocess.CompletedProcess([], 1))
+    monkeypatch.setattr(deps.subprocess, "run", run)
+    monkeypatch.setattr(deps.time, "sleep", lambda delay: None)
+    fetch = Mock(side_effect=lambda *a, **kw: io.BytesIO(b"corrupt"))
+    monkeypatch.setattr(deps.urllib.request, "urlopen", fetch)
+    if cached:
+        monkeypatch.setenv("ENVWEAVER_DOWNLOAD_REQUESTS", "enabled")
+        monkeypatch.setitem(sys.modules, "_download_client", _download_client)
+        deliver = Mock(side_effect=lambda url, checksum, target: target.write_bytes(b"corrupt"))
+        monkeypatch.setattr(_download_client, "download", deliver)
+    else:
+        monkeypatch.delenv("ENVWEAVER_DOWNLOAD_REQUESTS", raising=False)
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        deps.install_pip(tmp_path)
+    assert run.call_count == 1
+    assert fetch.call_count == (0 if cached else 3)
+    if cached:
+        url, checksum = deps.pip_wheel(sys.version_info[:2])
+        assert deliver.call_count == 1 and deliver.call_args.args[:2] == (url, checksum)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("error", [InterruptedError(), urllib.error.HTTPError(
+    "https://example.org/", 404, "not found", {}, None
+)])
+def test_native_download_does_not_retry_cancellation_or_permanent_error(tmp_path, monkeypatch, error):
+    monkeypatch.delenv("ENVWEAVER_DOWNLOAD_REQUESTS", raising=False)
+    fetch = Mock(side_effect=error)
+    monkeypatch.setattr(deps.urllib.request, "urlopen", fetch)
+    with pytest.raises(type(error)):
+        deps.download("https://example.org/", tmp_path / "pip.whl", "sha256:" + "0" * 64)
+    assert fetch.call_count == 1
 
 
 def test_existing_pip_skips_download(tmp_path, monkeypatch):

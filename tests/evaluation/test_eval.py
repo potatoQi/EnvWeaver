@@ -202,6 +202,7 @@ def test_agent_limit_preserves_partial_result_and_verifies(tmp_path, task, reaso
     assert result["errors"][-1]["type"] == reason
     assert result["agent_stop_reason"] == reason.value
     assert type(result["agent_stop_reason"]) is str
+    assert result["score_valid"] is True
     assert result["verification_result"]["score"] == 0
     assert result["agent_result"]["output"][0]["text"] == "partial"
     assert not any(error["stage"] == "cleanup" for error in result["errors"])
@@ -716,6 +717,7 @@ def test_broken_snapshot_does_not_hide_original_error(tmp_path, task):
     [
         ("setup_timeout", 0),
         ("agent_timeout", float("inf")),
+        ("agent_finalize_timeout", 0),
         ("verify_timeout", True),
         ("task_connection", []),
         ("verifier_env", {"KEY": 1}),
@@ -1050,3 +1052,91 @@ def test_ale_batch_install_failure_and_resume(tmp_path, task, monkeypatch, versi
     attempts.clear()
     eval(**arguments, resume=True)
     assert not attempts
+
+
+@pytest.mark.parametrize(
+    "case, reason",
+    [
+        ("slow_capture", "completed"),
+        ("stop_race", "completed"),
+        ("late", "timeout"),
+        ("partial", "error"),
+        ("broken_receipt", "error"),
+        ("bad_clock", "error"),
+        ("no_receipt", "timeout"),
+        ("capture_timeout", "error"),
+    ],
+)
+def test_submission_handoff(tmp_path, task, monkeypatch, case, reason):
+    """Exercise actual CLI finalization, stop, receipt transfer and Eval scoring."""
+    from envweaver import StirrupAgent
+    from envweaver.agents.adapters.sandbox import _process
+
+    sandbox = tmp_path / "sandbox"
+    files = sandbox / "submitted"
+    files.mkdir(parents=True)
+    (files / "0").write_bytes(b"%PDF-example")
+    if case != "partial":
+        (files / "1").write_text("second")
+
+    def prepare(self, *, output, **kwargs):
+        self._remote = str(sandbox)
+        self._output = output
+        self._native = SimpleNamespace(finalizing=False)
+
+    def execute(self, *args, **kwargs):
+        def commit():
+            if case == "broken_receipt":
+                (sandbox / "outcome.json").write_text("{")
+                return
+            (sandbox / "outcome.json").write_text(json.dumps({
+                "answer": "done", "paths": ["poster.pdf", "summary.txt"],
+                "abandoned": False, "completed_ns": -1 if case == "bad_clock" else time.monotonic_ns(),
+            }))
+
+        if case not in ("late", "no_receipt"):
+            commit()
+        if case not in ("slow_capture", "capture_timeout"):
+            assert self._cancelled.wait(2)
+            if case == "late":
+                commit()
+            self._check_stopped()
+        return 0, ""
+
+    def capture(self):
+        if case == "slow_capture":
+            assert "submitted_files" in self._output.result["metadata"]
+            time.sleep(0.3)
+            assert not self._cancelled.is_set()
+        if case == "capture_timeout":
+            assert self._cancelled.wait(2)
+
+    monkeypatch.setattr(StirrupAgent, "prepare", prepare)
+    monkeypatch.setattr(StirrupAgent, "_command", lambda *args: [])
+    monkeypatch.setattr(StirrupAgent, "_upload_text", lambda *args: None)
+    monkeypatch.setattr(StirrupAgent, "_execute", execute)
+    monkeypatch.setattr(StirrupAgent, "_rpc", staticmethod(_process.main))
+    monkeypatch.setattr(StirrupAgent, "_finalize_native", capture)
+    agent = StirrupAgent(model="test", context_window_tokens=65536, submission_dir="/workspace")
+    (result,) = eval(
+        tasks=task, agent=agent, output_dir=tmp_path / "out",
+        config=config(agent_timeout=0.15, agent_finalize_timeout=0.05 if case == "capture_timeout" else 1),
+    )
+    assert result["agent_stop_reason"] == reason, result["errors"]
+    assert result["score_valid"] == (reason != "error")
+    assert len(task.verifier.calls) == int(result["score_valid"])
+    assert not task.verifier.runtime.active
+    metadata = result["agent_result"]["metadata"]
+    if reason == "completed":
+        assert not result["errors"]
+        assert metadata["submission_margin_seconds"] > 0
+        saved = metadata["submitted_files"]
+        assert set(saved) == {"poster.pdf", "summary.txt"}
+        assert (tmp_path / "out/000001/agent" / saved["poster.pdf"]).read_bytes() == b"%PDF-example"
+    if case in ("partial", "late", "no_receipt"):
+        assert "submitted_files" not in metadata
+    if case == "late":
+        assert metadata["submission_margin_seconds"] < 0
+        assert len(metadata["late_submission_files"]) == 2
+    if case == "partial":
+        assert "Missing submitted file" in result["errors"][0]["message"]

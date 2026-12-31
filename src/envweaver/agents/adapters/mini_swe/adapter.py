@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 from ...._util import write_json
@@ -9,6 +10,7 @@ from ..sandbox import upload_model_capture
 
 _ERROR_TYPES = {
     "LimitsExceeded": ErrorType.OTHER_LIMIT,
+    "RepeatedFormatError": ErrorType.OTHER_LIMIT,
     "TimeExceeded": ErrorType.TIMEOUT,
     "ContextWindowExceededError": ErrorType.CONTEXT_LIMIT,
 
@@ -54,12 +56,41 @@ class MiniSweAgent(CliAgent):
         env: 环境变量字典，传入值覆盖沙箱同名变量；默认 None，不自动读取当前机器的变量。
         extra_args: 原生 mini 参数列表，如 ["-c", "/workspace/agent.yaml"]；配置文件须已在沙箱内。默认 None。
         cache: 是否使用 EnvWeaver 的安装缓存，默认 True。
+        session_id_headers: 接收本次尝试会话 ID 的 HTTP 请求头名称列表，如 ["X-Session-Id"]。
+            默认 None，空列表也不添加。模型后端须支持 extra_headers。同一次尝试的所有请求
+            使用 ATIF 的 session_id，整题重试时换新。与 Mini 配置中的同名请求头冲突时，
+            执行以配置错误结束。
+
+    Raises:
+        ValueError: 请求头名称无效、重复，或 env、extra_args 格式错误。
+        TypeError: cache 不是布尔值，或配置不能保存为 JSON。
     """
 
     executable = "mini"
     dependency = "pip"
     supports_images = False
     managed_options = ("--output", "-o", "--task", "-t", "--environment-class")
+
+    def __init__(
+        self,
+        *,
+        model: str | None = None,
+        version: str | None = None,
+        env: dict[str, str] | None = None,
+        extra_args: list[str] | None = None,
+        cache: bool = True,
+        session_id_headers: list[str] | None = None,
+    ):
+        super().__init__(model=model, version=version, env=env, extra_args=extra_args, cache=cache)
+        if session_id_headers is not None:
+            if not isinstance(session_id_headers, list) or any(
+                not isinstance(name, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                for name in session_id_headers
+            ):
+                raise ValueError("session_id_headers must be a list of HTTP header names")
+            if len({name.lower() for name in session_id_headers}) != len(session_id_headers):
+                raise ValueError("session_id_headers contains duplicate header names")
+            self._config["session_id_headers"] = session_id_headers.copy()
 
     def preflight(self, goal):
         super().preflight(goal=goal)
@@ -96,9 +127,11 @@ class MiniSweAgent(CliAgent):
         return {"MSWEA_CONFIGURED": "true", **super()._process_env()}
 
     def _command(self, prompt, images):
+        headers = dict.fromkeys(self._config.get("session_id_headers", []), Path(self._remote).name)
         command = [
             self._python,
             self._remote + "/mini-runner.py",
+            json.dumps(headers),
             "--yolo",
             "--exit-immediately",
             "--environment-class",
@@ -111,6 +144,12 @@ class MiniSweAgent(CliAgent):
         if model := self._output.result["metadata"]["model"]:
             command += ["--model", model]
         return command + self._extra_args + ["--task", prompt]
+
+    def _finish(self):
+        if self._config.get("session_id_headers") and not self._completed and not self._run_error:
+            error = self._read_remote(self._remote + "/session-error.txt")
+            if error:
+                self._run_error = AgentError(ErrorType.CONFIGURATION, error.decode())
 
     def _poll_native(self):
         from ...capture import json_lines

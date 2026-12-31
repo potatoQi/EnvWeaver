@@ -130,6 +130,10 @@ instance = runtime.start(
 
 ## Runtime.exec：执行命令 {#exec}
 
+内置后端在命令超时后最多再用 3 秒等待清理，连接和传输耗时另计。
+Linux 下会尝试终止本次命令会话内的进程。如果服务需要在命令超时后继续运行，
+请在独立会话中启动服务，并重定向它的标准输入、输出和错误。
+
 ::: envweaver.Runtime.exec
     options:
       show_root_heading: false
@@ -205,7 +209,7 @@ runtime.close(instance=instance)
 
 ## 后端配置 {#backend-config}
 
-<details markdown="1">
+<details markdown="1" class="text-break">
 <summary>Docker config</summary>
 
 | 字段 | 用法与默认值 |
@@ -215,6 +219,7 @@ runtime.close(instance=instance)
 | `user` | 容器运行用户。 例如：`"1000:1000"`；默认：镜像默认用户 |
 | `memory` | 内存上限，使用 Docker 格式。 例如：`"4g"`；默认：不额外指定 |
 | `cpus` | 可使用的 CPU 核数，可填小数。 例如：`2`；默认：不额外指定 |
+| `cpu_policy` | 默认 `"quota"`，只应用配置的算力配额。`"pinned"` 还会自动选择并绑定逻辑 CPU，要求 `cpus` 为正数。绑定数量向上取整，算力配额保持原值 |
 | `network` | 网络模式或网络名称。 例如：`"bridge"`；默认：Docker 默认网络 |
 | `shm_size` | 共享内存大小。 例如：`"1g"`；默认：Docker 默认值 |
 | `gpus` | 允许使用的 GPU。 例如：`"all"`；默认：不请求 GPU |
@@ -222,8 +227,30 @@ runtime.close(instance=instance)
 | `python_prepare_command` | 缺少默认 `python3` 时，在安装前执行一次的 shell 命令，例如配置软件源；默认不执行。例如：`"sh /opt/configure-mirrors.sh"`；命令引用的文件须已在镜像中 |
 | `python_install_command` | 缺少默认 `python3` 时执行的 shell 安装命令；默认使用内置安装流程。自定义安装不自动接入缓存。例如：`"sh /opt/install-python.sh"`；命令引用的文件须已在镜像中 |
 | `python_install_timeout` | Python 准备与安装的总时间上限，包含索引更新、下载和安装；有限正数，单位秒，默认 `300`，例如 `1200` |
-| `startup_timeout` | `docker run` 的超时秒数。 例如：`120`；默认：`120` 秒 |
+| `startup_timeout` | `docker run` 的超时秒数，启用绑定时包含等待选核和读取绑定情况的时间。 例如：`120`；默认：`120` 秒 |
 | `args` | 额外的 `docker run` 参数列表，放在镜像名前。 例如：`["--hostname", "desktop"]`；默认：`[]` |
+
+自动绑定两个逻辑 CPU，适用于根据 CPU 亲和性决定并行度的程序。每次启动都会重新选核。
+
+```python
+ref = runtime.create(
+    backend="docker",
+    image="python:3.13-slim",
+    config={"command": ["sleep", "infinity"], "cpus": 2, "cpu_policy": "pinned"},
+)
+```
+
+只绑定做题容器并沿用任务的 `cpus` 时，将以下配置传给 `eval`。评分容器可用 `verifier_runtime_config` 单独设置。
+
+```python
+from envweaver import EvalConfig
+
+config = EvalConfig(task_runtime_config={"cpu_policy": "pinned"})
+```
+
+`pinned` 需要 Linux Docker 服务器可读取 CPU 拓扑并支持 CPU 绑定。通过 SSH 启动时，服务器还需要 `python3`。优先使用未绑定的核心，允许共享，不保证独占。所需逻辑 CPU 数超过可用数量，或容器内实际可用的 CPU 集合与分配结果不符时，启动失败。
+
+请勿同时在 `args` 中指定 `--cpuset-cpus`、`--cpus`、`--cpu-period` 或 `--cpu-quota`。需要手动绑定时，省略 `cpu_policy` 并填写 `args=["--cpuset-cpus=0,1"]`。
 
 </details>
 
