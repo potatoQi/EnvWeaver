@@ -236,14 +236,15 @@ def evaluate(task, agent, config, output_dir):
 
         # Agent Run
         stage = &quot;agent&quot;
-        agent_timeout = config.agent_timeout
         try:
-            with 阶段时限(agent_timeout):
+            with 执行及收尾时限(config.agent_timeout, config.agent_finalize_timeout):
                 result[&quot;agent_result&quot;] = execution.run(
                     goal=task.goal,
                     runtime=runtime,
                     instance=task_instance,
                     output_dir=output_dir / &quot;agent&quot;,
+                    timeout=config.agent_timeout,
+                    finalize_timeout=config.agent_finalize_timeout,
                 )
         except BaseException as error:
             reason = stop_reason(error)
@@ -252,7 +253,7 @@ def evaluate(task, agent, config, output_dir):
                 raise
             stop_attempted = True
             try:
-                execution.stop(timeout=30)
+                execution.stop(timeout=60, allow_finalization=阶段时限已到)
             except Exception as stop_error:
                 result[&quot;errors&quot;].append(_error_record(&quot;agent&quot;, error))
                 result[&quot;errors&quot;].append(_error_record(&quot;cleanup&quot;, stop_error, operation=&quot;stop&quot;))
@@ -260,7 +261,11 @@ def evaluate(task, agent, config, output_dir):
             if 阶段时限已到且停止后确认模型服务临时故障:
                 result[&quot;agent_stop_reason&quot;] = AgentStopReason.ERROR.value
                 raise 已确认的模型服务错误
-            result[&quot;errors&quot;].append(_error_record(&quot;agent&quot;, error))
+            if 阶段时限已到且停止后确认按时提交并保存成功:
+                result[&quot;agent_result&quot;] = execution.output.result
+                result[&quot;agent_stop_reason&quot;] = AgentStopReason.COMPLETED.value
+            else:
+                result[&quot;errors&quot;].append(_error_record(&quot;agent&quot;, error))
         else:
             result[&quot;agent_stop_reason&quot;] = AgentStopReason.COMPLETED.value
 
@@ -290,7 +295,7 @@ def evaluate(task, agent, config, output_dir):
         # 停止本次 Agent
         if not stop_attempted:
             try:
-                execution.stop(timeout=30)
+                execution.stop(timeout=60)
             except Exception as error:
                 result[&quot;errors&quot;].append(_error_record(&quot;cleanup&quot;, error, operation=&quot;stop&quot;))
 
@@ -956,6 +961,13 @@ results = eval(
 </div></div>
 </details>
 <h2 id="config">config：本次评测配置<a class="headerlink" href="#config" title="Permanent link">&para;</a></h2>
+<p>Stirrup 确认执行结束后，保存交付文件和轨迹使用独立的 <code>agent_finalize_timeout</code>。
+收尾期间仍占用 Agent 并发名额，不再调用模型。收尾超时或提交文件下载失败会记录执行错误并跳过验证。
+其他适配器仍在 <code>agent_timeout</code> 内执行和保存结果。</p>
+<pre><code class="language-python">from envweaver import EvalConfig
+
+config = EvalConfig(agent_timeout=12600, agent_finalize_timeout=300)
+</code></pre>
 <div class="table-responsive">
 
 
@@ -1006,11 +1018,28 @@ results = eval(
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Agent Run 总时限，单位秒，默认 10800（3 小时）。</p>
+                <p>Agent 执行时限，单位秒，默认 10800（3 小时）。排队不计时。</p>
               </div>
             </td>
             <td>
                   <code>10800</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>agent_finalize_timeout</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>支持独立完成确认的 Agent 收到终态后保存结果和轨迹的时限，
+单位秒，默认 300。此时不能再做题。其他 Agent 的收尾仍计入 agent_timeout。</p>
+              </div>
+            </td>
+            <td>
+                  <code>300</code>
             </td>
           </tr>
           <tr class="doc-section-item">

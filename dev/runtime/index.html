@@ -900,6 +900,9 @@ instance = runtime.start(
 </table>
 </details>
 <h2 id="exec">Runtime.exec：执行命令<a class="headerlink" href="#exec" title="Permanent link">&para;</a></h2>
+<p>内置后端在命令超时后最多再用 3 秒等待清理，连接和传输耗时另计。
+Linux 下会尝试终止本次命令会话内的进程。如果服务需要在命令超时后继续运行，
+请在独立会话中启动服务，并重定向它的标准输入、输出和错误。</p>
 
 
 <div class="doc doc-object doc-function">
@@ -980,7 +983,7 @@ instance = runtime.start(
             </td>
             <td>
               <div class="doc-md-description">
-                <p>最长执行秒数，None 表示不限时。</p>
+                <p>命令执行时限，单位秒，默认 300。None 表示不限时。超时后另计清理时间。</p>
               </div>
             </td>
             <td>
@@ -1454,7 +1457,7 @@ Path(&quot;screen.png&quot;).write_bytes(image)
 </div><pre><code class="language-python">runtime.close(instance=instance)
 </code></pre>
 <h2 id="backend-config">后端配置<a class="headerlink" href="#backend-config" title="Permanent link">&para;</a></h2>
-<details>
+<details class="text-break">
 <summary>Docker config</summary>
 <table>
 <thead>
@@ -1483,6 +1486,10 @@ Path(&quot;screen.png&quot;).write_bytes(image)
 <tr>
 <td><code>cpus</code></td>
 <td>可使用的 CPU 核数，可填小数。 例如：<code>2</code>；默认：不额外指定</td>
+</tr>
+<tr>
+<td><code>cpu_policy</code></td>
+<td>默认 <code>"quota"</code>，只应用配置的算力配额。<code>"pinned"</code> 还会自动选择并绑定逻辑 CPU，要求 <code>cpus</code> 为正数。绑定数量向上取整，算力配额保持原值</td>
 </tr>
 <tr>
 <td><code>network</code></td>
@@ -1514,7 +1521,7 @@ Path(&quot;screen.png&quot;).write_bytes(image)
 </tr>
 <tr>
 <td><code>startup_timeout</code></td>
-<td><code>docker run</code> 的超时秒数。 例如：<code>120</code>；默认：<code>120</code> 秒</td>
+<td><code>docker run</code> 的超时秒数，启用绑定时包含等待选核和读取绑定情况的时间。 例如：<code>120</code>；默认：<code>120</code> 秒</td>
 </tr>
 <tr>
 <td><code>args</code></td>
@@ -1522,6 +1529,20 @@ Path(&quot;screen.png&quot;).write_bytes(image)
 </tr>
 </tbody>
 </table>
+<p>自动绑定两个逻辑 CPU，适用于根据 CPU 亲和性决定并行度的程序。每次启动都会重新选核。</p>
+<pre><code class="language-python">ref = runtime.create(
+    backend=&quot;docker&quot;,
+    image=&quot;python:3.13-slim&quot;,
+    config={&quot;command&quot;: [&quot;sleep&quot;, &quot;infinity&quot;], &quot;cpus&quot;: 2, &quot;cpu_policy&quot;: &quot;pinned&quot;},
+)
+</code></pre>
+<p>只绑定做题容器并沿用任务的 <code>cpus</code> 时，将以下配置传给 <code>eval</code>。评分容器可用 <code>verifier_runtime_config</code> 单独设置。</p>
+<pre><code class="language-python">from envweaver import EvalConfig
+
+config = EvalConfig(task_runtime_config={&quot;cpu_policy&quot;: &quot;pinned&quot;})
+</code></pre>
+<p><code>pinned</code> 需要 Linux Docker 服务器可读取 CPU 拓扑并支持 CPU 绑定。通过 SSH 启动时，服务器还需要 <code>python3</code>。优先使用未绑定的核心，允许共享，不保证独占。所需逻辑 CPU 数超过可用数量，或容器内实际可用的 CPU 集合与分配结果不符时，启动失败。</p>
+<p>请勿同时在 <code>args</code> 中指定 <code>--cpuset-cpus</code>、<code>--cpus</code>、<code>--cpu-period</code> 或 <code>--cpu-quota</code>。需要手动绑定时，省略 <code>cpu_policy</code> 并填写 <code>args=["--cpuset-cpus=0,1"]</code>。</p>
 </details>
 <details>
 <summary>QEMU config</summary>

@@ -159,6 +159,7 @@
 <h1 id="agent">Agent<a class="headerlink" href="#agent" title="Permanent link">&para;</a></h1>
 <p>Agent 为 <a href="../evaluation/">Eval</a> 提供统一的执行接口。创建 Agent 对象时配置模型、环境变量和原生参数，再将对象传给 <code>eval(agent=...)</code>。</p>
 <p>带 <code>cache</code> 参数的 Agent 默认复用准备阶段有校验值的安装包，可传 <code>cache=False</code> 关闭。缓存目录通过当前进程的 <code>ENVWEAVER_CACHE_DIR</code> 设置，默认 <code>~/.cache/envweaver/downloads</code>，容量为 30 GiB。</p>
+<p>需要 pip 的 Agent 优先使用沙箱已有的 pip。缺少 pip 时，沙箱需要 Python 3.8 或更高版本。EnvWeaver 会按沙箱的 Python 版本选择固定的 pip 安装包，校验后放在本次 Agent 的私有目录。首次下载需要能访问 <code>files.pythonhosted.org</code>。设置 <code>cache=False</code> 时由沙箱直接下载，仍会校验文件。</p>
 <p>已支持的 Agent：<a href="#claude-code-agent">Claude Code</a>、<a href="#codex-agent">Codex CLI</a>、<a href="#pi-agent">Pi</a>、<a href="#openclaw-agent">OpenClaw</a>、<a href="#ale-claw-agent">ALE Claw</a>、<a href="#stirrup-agent">Stirrup</a>、<a href="#mini-swe-agent">mini-swe-agent</a>、<a href="#claw-eval-agent">Claw-Eval</a>、<a href="#terminus-agent">Terminus 2</a>、<a href="#custom-agent">自定义 Agent</a>。</p>
 <h2 id="claude-code-agent">ClaudeCodeAgent<a class="headerlink" href="#claude-code-agent" title="Permanent link">&para;</a></h2>
 <div class="table-responsive">
@@ -866,6 +867,14 @@ agent = AleClawAgent(
 results = eval(tasks=tasks, agent=agent, output_dir=&quot;outputs/ale-claw&quot;)
 </code></pre>
 <h2 id="stirrup-agent">StirrupAgent<a class="headerlink" href="#stirrup-agent" title="Permanent link">&para;</a></h2>
+<p><code>code_exec</code> 与 <a href="../runtime/#exec">Runtime.exec</a> 共用命令超时处理。单条命令超时后，模型可以继续做题，整题的 Agent 时限仍继续计时。</p>
+<p>单次做题回复因输出上限被截断时，默认每次做题尝试可纠错一次。Agent 保留已有对话和沙箱文件，用临时提示要求模型缩短回复、分步操作。截断的工具调用不会执行。纠错沿用原来的推理设置，计入 <code>max_turns</code> 和 <code>agent_timeout</code>。剩余轮数或纠错次数不足时以 <code>token_limit</code> 停止。设置 <code>max_truncation_recoveries=0</code> 可关闭。</p>
+<p>设置 <code>submission_dir</code> 后，<code>finish</code> 只接受该目录内的文件。完整、按时的提交保存在
+<code>agent_result.metadata.submitted_files</code>，键为提交路径，值为相对于 <code>agent/</code> 的文件路径。
+超过时限或无法确认按时提交时，已取回的文件只记录在 <code>late_submission_files</code> 中，供排查使用。
+<code>metadata.submission_margin_seconds</code> 为提交时剩余做题秒数的保守估计，负值表示无法确认按时完成。
+未提交的工作文件不会自动归档。主动放弃记录为 <code>abandoned=true</code>。</p>
+<p>轨迹格式转换失败时，可在 <code>metadata.trajectory_export_error</code> 查看原因。已保存的提交和最近一次有效轨迹仍可读取。</p>
 <div class="table-responsive">
 
 
@@ -989,6 +998,40 @@ results = eval(tasks=tasks, agent=agent, output_dir=&quot;outputs/ale-claw&quot;
           </tr>
           <tr class="doc-section-item">
             <td>
+                <code>stirrup_max_retries</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>每次模型生成或上下文总结的额外重试次数。填非负整数，0 关闭
+Stirrup 层重试，默认 None 沿用原生设置。LiteLLM 请求和整题重试单独配置。</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>max_truncation_recoveries</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>每次做题尝试中，单次回复达到输出上限后可用纠错提示继续的次数，
+默认 1，填 0 关闭。截断和纠错回复各占一轮。上下文总结不使用纠错提示。</p>
+              </div>
+            </td>
+            <td>
+                  <code>1</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
                 <code>client_kwargs</code>
             </td>
             <td>
@@ -1044,7 +1087,8 @@ results = eval(tasks=tasks, agent=agent, output_dir=&quot;outputs/ale-claw&quot;
             </td>
             <td>
               <div class="doc-md-description">
-                <p>允许模型查看沙箱内的图片，默认 False。</p>
+                <p>允许模型查看沙箱内的图片，默认 False。图片超过像素上限或格式校验失败时，
+工具向模型返回错误，模型可以继续做题。</p>
               </div>
             </td>
             <td>
@@ -1076,7 +1120,7 @@ results = eval(tasks=tasks, agent=agent, output_dir=&quot;outputs/ale-claw&quot;
             </td>
             <td>
               <div class="doc-md-description">
-                <p>每条 shell 命令的时限，单位秒，默认 300。</p>
+                <p>单条 Shell 命令的时限，单位秒，默认 300。超时后工具向模型返回超时信息。</p>
               </div>
             </td>
             <td>
@@ -1217,7 +1261,9 @@ agent = StirrupAgent(
     model=&quot;openai/Qwen3.5-9B&quot;,
     context_window_tokens=131072,
     max_tokens=16384,
-    client_kwargs={&quot;api_base&quot;: gateway_url, &quot;temperature&quot;: 0.7},
+    stirrup_max_retries=1,
+    max_truncation_recoveries=1,
+    client_kwargs={&quot;api_base&quot;: gateway_url, &quot;temperature&quot;: 0.7, &quot;max_retries&quot;: 0},
     env={&quot;OPENAI_API_KEY&quot;: api_key},
     view_image=True,
     submission_dir=&quot;/workspace&quot;,
@@ -1226,6 +1272,7 @@ agent = StirrupAgent(
 results = eval(tasks=tasks, agent=agent, output_dir=&quot;outputs/stirrup&quot;)
 </code></pre>
 <h2 id="mini-swe-agent">MiniSweAgent<a class="headerlink" href="#mini-swe-agent" title="Permanent link">&para;</a></h2>
+<p>连续格式错误达到上限时，Eval 将 <code>agent_stop_reason</code> 记为 <code>other_limit</code>，保留原生退出原因 <code>RepeatedFormatError</code>，并在确认 Agent 停止后验证已有成果。</p>
 <div class="table-responsive">
 
 
@@ -1331,6 +1378,25 @@ results = eval(tasks=tasks, agent=agent, output_dir=&quot;outputs/stirrup&quot;)
                   <code>True</code>
             </td>
           </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>session_id_headers</code>
+            </td>
+            <td>
+                  <code><span title="list">list</span>[<span title="str">str</span>] | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>接收本次尝试会话 ID 的 HTTP 请求头名称列表，如 ["X-Session-Id"]。
+默认 None，空列表也不添加。模型后端须支持 extra_headers。同一次尝试的所有请求
+使用 ATIF 的 session_id，整题重试时换新。与 Mini 配置中的同名请求头冲突时，
+执行以配置错误结束。</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
       </tbody>
     </table>
 
@@ -1364,7 +1430,11 @@ results = eval(tasks=tasks, agent=agent, output_dir=&quot;outputs/stirrup&quot;)
 </div></div>
 <pre><code class="language-python">from envweaver import MiniSweAgent
 
-agent = MiniSweAgent(model=model_name, env=agent_env)
+agent = MiniSweAgent(
+    model=model_name,
+    env=agent_env,
+    session_id_headers=[&quot;X-Session-Id&quot;],
+)
 </code></pre>
 <h2 id="claw-eval-agent">ClawEvalAgent<a class="headerlink" href="#claw-eval-agent" title="Permanent link">&para;</a></h2>
 <p>ClawEvalAgent 仅适用于用来作为评测 Claw-Eval 时候的 Harness。将 Claw-Eval 题目的 <code>task.yaml</code> 和 <code>sandbox_files</code> 引用的材料放在 <code>Task.cwd</code> 下。</p>
@@ -1566,6 +1636,40 @@ temperature、max_turns、model_info、llm_call_kwargs。</p>
                   <code>True</code>
             </td>
           </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>terminus_max_retries</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Terminus 2 每次查询的额外重试次数。填非负整数，0 表示不重试。
+默认 None，沿用 Harbor 0.25.0 的 2 次重试。</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>harbor_llm_max_retries</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Harbor 每次调用 LiteLLM 的额外重试次数。填非负整数，
+0 表示不重试。默认 None，沿用 Harbor 0.25.0 的 2 次重试。</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
       </tbody>
     </table>
 
@@ -1602,8 +1706,11 @@ temperature、max_turns、model_info、llm_call_kwargs。</p>
 agent = Terminus2Agent(
     model=&quot;openai/Qwen3.8-27B&quot;,
     env={&quot;OPENAI_API_KEY&quot;: api_key},
+    terminus_max_retries=0,
+    harbor_llm_max_retries=1,
     options={
         &quot;api_base&quot;: base_url,
+        &quot;llm_call_kwargs&quot;: {&quot;max_retries&quot;: 0},
         &quot;model_info&quot;: {
             &quot;max_input_tokens&quot;: 262144,
             &quot;max_output_tokens&quot;: 8192,
@@ -1613,6 +1720,8 @@ agent = Terminus2Agent(
     },
 )
 </code></pre>
+<p>上例将重试留给 Harbor 的 LiteLLM 调用层。若普通对话请求持续超时，且服务端没有额外重试，首次请求加上一次重试，最多发送两次。Terminus 2 和 Harbor 的重试次数分别生效。两层都填 1 时，底层客户端关闭重试，一次查询最多发送四次。</p>
+<p><code>terminus_max_retries</code> 和 <code>harbor_llm_max_retries</code> 直接传给 <code>Terminus2Agent</code>。上例通过 <code>options["llm_call_kwargs"]["max_retries"]</code> 关闭 OpenAI 客户端重试。<code>EvalConfig.max_retries</code> 只控制整题重试。</p>
 <details class="mt-5" id="custom-agent">
 <summary>自定义 Agent</summary>
 <p>自定义 Agent 需继承 <code>Agent</code> 基类。<code>run()</code> 必须实现；<code>preflight()</code>、<code>prepare()</code> 和 <code>stop()</code> 按需实现。Eval 自动调用这些方法并提供参数：</p>
